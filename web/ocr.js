@@ -36,71 +36,95 @@
     return [I[y1 * W + x1] - I[y0 * W + x1] - I[y1 * W + x0] + I[y0 * W + x0], (x1 - x0) * (y1 - y0)];
   }
 
-  // Erosión / dilatación con caja (sobre máscara 0/1).
-  function morph(mask, w, h, r, dilate) {
-    const I = integral(mask, w, h);
-    const out = new Uint8Array(w * h);
+  // Dilatación / erosión rectangular (radios rx, ry) sobre máscara 0/1.
+  function morphRect(mask, w, h, rx, ry, dilate) {
+    const I = integral(mask, w, h), W1 = w + 1, out = new Uint8Array(w * h);
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-      const [s, n] = boxSum(I, w, h, x, y, r);
-      out[y * w + x] = dilate ? (s > 0 ? 1 : 0) : (s === n ? 1 : 0);
+      const x0 = Math.max(0, x - rx), y0 = Math.max(0, y - ry);
+      const x1 = Math.min(w, x + rx + 1), y1 = Math.min(h, y + ry + 1);
+      const s = I[y1 * W1 + x1] - I[y0 * W1 + x1] - I[y1 * W1 + x0] + I[y0 * W1 + x0];
+      out[y * w + x] = dilate ? (s > 0 ? 1 : 0) : (s === (x1 - x0) * (y1 - y0) ? 1 : 0);
     }
     return out;
   }
 
-  // Rectángulo del papel (zona clara, poco saturada y lisa).
-  function paperBox(img) {
-    const s = 500 / Math.max(img.width, img.height);
-    const w = Math.round(img.width * s), h = Math.round(img.height * s);
-    const c = canvas(w, h), ctx = c.getContext('2d');
-    ctx.drawImage(img, 0, 0, w, h);
-    const d = ctx.getImageData(0, 0, w, h).data;
-    const g = new Float64Array(w * h), g2 = new Float64Array(w * h), sat = new Float64Array(w * h);
-    for (let i = 0; i < w * h; i++) {
-      const r = d[i * 4], gg = d[i * 4 + 1], b = d[i * 4 + 2];
-      const v = 0.299 * r + 0.587 * gg + 0.114 * b;
-      const mx = Math.max(r, gg, b), mn = Math.min(r, gg, b);
-      g[i] = v; g2[i] = v * v; sat[i] = mx === 0 ? 0 : (mx - mn) / mx * 255;
-    }
-    const sorted = Array.from(g).sort((a, b) => a - b);
-    const bright = sorted[Math.floor(sorted.length * 0.9)];
-    const I = integral(g, w, h), I2 = integral(g2, w, h);
-    let mask = new Uint8Array(w * h);
-    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-      const [s1, n] = boxSum(I, w, h, x, y, 4);
-      const [s2] = boxSum(I2, w, h, x, y, 4);
-      const m = s1 / n, sd = Math.sqrt(Math.max(0, s2 / n - m * m));
-      const i = y * w + x;
-      mask[i] = (m > bright * 0.72 && sat[i] < 70 && sd < 30) ? 1 : 0;
-    }
-    mask = morph(morph(mask, w, h, 2, false), w, h, 2, true);     // apertura
-    mask = morph(morph(mask, w, h, 12, true), w, h, 12, false);   // cierre
-    // Componente conexa más grande.
-    const lab = new Int32Array(w * h).fill(-1);
-    let best = null;
-    const stack = [];
+  // Componentes conexas (8-vecinos): etiquetas y cajas.
+  function components(mask, w, h) {
+    const lab = new Int32Array(w * h).fill(-1), comps = [], stack = [];
     for (let i = 0; i < w * h; i++) {
       if (!mask[i] || lab[i] >= 0) continue;
-      let area = 0, x0 = w, y0 = h, x1 = 0, y1 = 0;
-      stack.push(i); lab[i] = i;
+      const id = comps.length;
+      let x0 = w, y0 = h, x1 = 0, y1 = 0, area = 0;
+      lab[i] = id; stack.push(i);
       while (stack.length) {
         const p = stack.pop(), px = p % w, py = (p - px) / w;
         area++;
         if (px < x0) x0 = px; if (px > x1) x1 = px; if (py < y0) y0 = py; if (py > y1) y1 = py;
-        const nb = [p - 1, p + 1, p - w, p + w];
-        for (let k = 0; k < 4; k++) {
-          const q = nb[k];
-          if (q < 0 || q >= w * h) continue;
-          if ((k === 0 && px === 0) || (k === 1 && px === w - 1)) continue;
-          if (mask[q] && lab[q] < 0) { lab[q] = i; stack.push(q); }
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          const nx = px + dx, ny = py + dy;
+          if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+          const q = ny * w + nx;
+          if (mask[q] && lab[q] < 0) { lab[q] = id; stack.push(q); }
         }
       }
-      if (!best || area > best.area) best = { area, x0, y0, x1, y1 };
+      comps.push({ x0, y0, x1, y1, w: x1 - x0 + 1, h: y1 - y0 + 1, area });
     }
-    if (!best || best.area < w * h * 0.05) return { x: 0, y: 0, w: img.width, h: img.height };
-    const pad = 6;
-    const x0 = Math.max(0, best.x0 - pad), y0 = Math.max(0, best.y0 - pad);
-    const x1 = Math.min(w, best.x1 + pad + 1), y1 = Math.min(h, best.y1 + pad + 1);
-    return { x: x0 / s, y: y0 / s, w: (x1 - x0) / s, h: (y1 - y0) / s };
+    return { lab, comps };
+  }
+
+  // Zona del ticket: se buscan líneas de texto (caracteres alineados) y se toma el
+  // bloque principal, ampliándolo con las líneas que caen encima o debajo.
+  // No depende del color del fondo (mesa, bandeja metálica, mantel...).
+  function textBox(img) {
+    const s = 1000 / Math.max(img.width, img.height);
+    const w = Math.round(img.width * s), h = Math.round(img.height * s);
+    const c = canvas(w, h);
+    c.getContext('2d').drawImage(img, 0, 0, w, h);
+    const g = grayOf(c), I = integral(g, w, h);
+    const ink = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const [sum, n] = boxSum(I, w, h, x, y, 12);
+      ink[y * w + x] = g[y * w + x] <= sum / n - 12 ? 1 : 0;
+    }
+    const cc = components(ink, w, h);
+    const okChar = cc.comps.map(b => b.h >= 5 && b.h <= 50 && b.w <= b.h * 3 && b.area >= 8 && b.area >= 0.15 * b.w * b.h);
+    const chars = new Uint8Array(w * h);
+    for (let i = 0; i < w * h; i++) if (cc.lab[i] >= 0 && okChar[cc.lab[i]]) chars[i] = 1;
+
+    const linesMask = morphRect(chars, w, h, 6, 1, true);
+    const lc = components(linesMask, w, h);
+    const okLine = lc.comps.map(b => b.w >= 35 && b.h <= 60 && b.w >= 2.5 * b.h);
+    const L = new Uint8Array(w * h);
+    for (let i = 0; i < w * h; i++) if (lc.lab[i] >= 0 && okLine[lc.lab[i]]) L[i] = 1;
+    const blobs = lc.comps.filter((_, i) => okLine[i]);
+    if (!blobs.length) return { x: 0, y: 0, w: img.width, h: img.height };
+
+    const stack = morphRect(morphRect(L, w, h, 15, 15, true), w, h, 15, 15, false);
+    const sc = components(stack, w, h);
+    const score = new Float64Array(sc.comps.length);
+    for (let i = 0; i < w * h; i++) if (L[i] && sc.lab[i] >= 0) score[sc.lab[i]]++;
+    if (!sc.comps.length) return { x: 0, y: 0, w: img.width, h: img.height };
+    let best = 0;
+    for (let i = 1; i < score.length; i++) if (score[i] > score[best]) best = i;
+    let { x0, y0, x1, y1 } = sc.comps[best];
+
+    for (let changed = true; changed;) {
+      changed = false;
+      for (const b of blobs) {
+        if (b.x0 >= x0 && b.y0 >= y0 && b.x1 <= x1 && b.y1 <= y1) continue;
+        const ov = Math.min(x1, b.x1) - Math.max(x0, b.x0);
+        const gap = Math.max(0, b.y0 - y1, y0 - b.y1);
+        if (ov >= 0.4 * b.w && gap <= 0.08 * h) {
+          x0 = Math.min(x0, b.x0); y0 = Math.min(y0, b.y0);
+          x1 = Math.max(x1, b.x1); y1 = Math.max(y1, b.y1);
+          changed = true;
+        }
+      }
+    }
+    const m = Math.round(0.025 * Math.max(w, h));
+    x0 = Math.max(0, x0 - m); y0 = Math.max(0, y0 - m);
+    x1 = Math.min(w - 1, x1 + m); y1 = Math.min(h - 1, y1 + m);
+    return { x: x0 / s, y: y0 / s, w: (x1 - x0 + 1) / s, h: (y1 - y0 + 1) / s };
   }
 
   function grayOf(c) {
@@ -168,9 +192,11 @@
     return out;
   }
 
+  window.__reparteTextBox = textBox;
+
   window.reparteOcr = async function (dataUrl) {
     const img = await loadImage(dataUrl);
-    const box = paperBox(img);
+    const box = textBox(img);
     const scale = Math.min(2000, Math.max(1400, box.w)) / box.w;
     const W = Math.round(box.w * scale), H = Math.round(box.h * scale);
 

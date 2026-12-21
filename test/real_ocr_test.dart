@@ -48,7 +48,7 @@ void main() {
   }
 
   test('OCR real: los tickets limpios cuadran', () {
-    for (final n in ['del_estal_1', 'del_estal_2', 'barzac']) {
+    for (final n in ['del_estal_1', 'del_estal_2', 'barzac', 'bar_albaran']) {
       final t = parseTicket(load(n));
       expect(t.totalCents, expected[n], reason: n);
       expect(t.sumMatches, true, reason: '$n: ${t.items}');
