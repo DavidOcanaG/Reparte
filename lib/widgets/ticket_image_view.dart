@@ -56,10 +56,26 @@ class TicketImageView extends StatelessWidget {
   });
 
   String? _hit(Pt p) {
-    for (final r in (hitRegions ?? regions).reversed) {
+    final list = hitRegions ?? regions;
+    for (final r in list.reversed) {
       if (_inside(p, r.poly)) return r.id;
     }
-    return null;
+    // Entre dos líneas: la más cercana, si está a menos de una altura de línea.
+    String? best;
+    var bestD = double.infinity;
+    for (final r in list) {
+      if (r.poly.length < 4) continue;
+      final top = (r.poly[0].y + r.poly[1].y) / 2, bottom = (r.poly[2].y + r.poly[3].y) / 2;
+      final left = math.min(r.poly[0].x, r.poly[3].x), right = math.max(r.poly[1].x, r.poly[2].x);
+      if (p.x < left - 0.05 || p.x > right + 0.05) continue;
+      final h = (bottom - top).abs();
+      final d = p.y < top ? top - p.y : (p.y > bottom ? p.y - bottom : 0.0);
+      if (d < h && d < bestD) {
+        bestD = d;
+        best = r.id;
+      }
+    }
+    return best;
   }
 
   static bool _inside(Pt p, List<Pt> poly) {

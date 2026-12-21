@@ -258,6 +258,25 @@ class _Row {
     return int.parse(t);
   }
 
+  /// Palabras útiles de la fila (cantidad, texto con 3+ letras, precios) y las que hay
+  /// entre ellas; deja fuera el ruido de los bordes.
+  late final List<_W> core = () {
+    bool useful(_W w) {
+      final t = w.w.text;
+      return parsePriceCents(t) != null ||
+          _intRe.hasMatch(t.trim()) ||
+          t.replaceAll(RegExp(r'[^A-Za-zÀ-ÿ]'), '').length >= 3;
+    }
+
+    final i0 = sorted.indexWhere(useful), i1 = sorted.lastIndexWhere(useful);
+    return i0 < 0 ? sorted : sorted.sublist(i0, i1 + 1);
+  }();
+
+  double get coreTop => _median(core.map((w) => w.minY).toList());
+  double get coreBottom => _median(core.map((w) => w.maxY).toList());
+  double get coreLeft => core.first.minX;
+  double get coreRight => (prices.isNotEmpty ? prices.last.$1 : core.last).maxX;
+
   /// Texto "de verdad" (3+ letras), para no confundir restos de ruido con nombres.
   bool get hasRealText => sorted.any((w) => _isText(w.w.text) && w.w.text.replaceAll(RegExp(r'[^A-Za-zÀ-ÿ]'), '').length >= 3);
   bool get isPriceOnly => prices.isNotEmpty && !hasRealText;
@@ -373,6 +392,7 @@ ParsedTicket parseTicket(OcrResult r, {ColumnHint? hint}) {
   double bandMinX = double.infinity, bandMaxX = -double.infinity;
   ParsedItem? pending; // fila con nombre cuyo precio viene en la fila siguiente
   int? totalFromSum;
+  final lefts = <double>[], rights = <double>[];
 
   for (var i = start; i < end; i++) {
     final row = rows[i];
@@ -389,11 +409,11 @@ ParsedTicket parseTicket(OcrResult r, {ColumnHint? hint}) {
           poly: const [],
         );
         items.add(pending);
-        extents[pending] = [row.minY, row.maxY];
+        extents[pending] = [row.coreTop, row.coreBottom];
       } else if (items.isNotEmpty) {
         // Nombre partido en dos líneas: lo añadimos al artículo anterior.
         items.last.text = '${items.last.text} ${_textOf(row)}'.trim();
-        extents[items.last]![1] = math.max(extents[items.last]![1], row.maxY);
+        extents[items.last]![1] = math.max(extents[items.last]![1], row.coreBottom);
       }
       _growBand(row, (a, b) {
         bandMinX = math.min(bandMinX, a);
@@ -405,7 +425,7 @@ ParsedTicket parseTicket(OcrResult r, {ColumnHint? hint}) {
     if (!row.hasRealText) {
       if (pending != null) {
         pending.amountCents = row.prices.last.$2;
-        extents[pending]![1] = math.max(extents[pending]![1], row.maxY);
+        extents[pending]![1] = math.max(extents[pending]![1], row.coreBottom);
         pending = null;
         _growBand(row, (a, b) {
           bandMinX = math.min(bandMinX, a);
@@ -432,17 +452,21 @@ ParsedTicket parseTicket(OcrResult r, {ColumnHint? hint}) {
       if (unit * qty != amount && unit > 0) it.altAmountCents = unit * qty;
     }
     items.add(it);
-    extents[it] = [row.minY, row.maxY];
-    _growBand(row, (a, b) {
-      bandMinX = math.min(bandMinX, a);
-      bandMaxX = math.max(bandMaxX, b);
-    });
+    extents[it] = [row.coreTop, row.coreBottom];
+    lefts.add(row.coreLeft);
+    rights.add(row.coreRight);
   }
 
   items.removeWhere((it) => it.amountCents == 0);
 
-  // 6) Polígonos: banda a lo ancho del bloque de artículos, des-rotada a la foto.
-  final pad = medH * 0.25;
+  // 6) Polígonos: de la columna de cantidades a la de importes (medianas, para que el
+  // ruido de una fila no ensanche todas), ajustados a la altura del texto.
+  if (lefts.isNotEmpty) {
+    final l = [...lefts]..sort(), r = [...rights]..sort();
+    bandMinX = l[(l.length * 0.2).floor()];
+    bandMaxX = r[(r.length * 0.8).floor().clamp(0, r.length - 1)];
+  }
+  final pad = medH * 0.18;
   for (final it in items) {
     final e = extents[it]!;
     final corners = [

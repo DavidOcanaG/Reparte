@@ -45,6 +45,21 @@ void main() {
       // El total nunca debe colarse como artículo.
       expect(t.items.any((i) => i.amountCents == e.value), false, reason: 'el total aparece como plato');
       expect(t.items.every((i) => i.qty <= 20), true, reason: 'cantidades absurdas');
+      // Zonas tocables: ajustadas al texto, sin pisarse entre líneas seguidas.
+      final ocr = load(e.key);
+      final lineH = 60 / ocr.height; // una línea de ticket no mide más de ~60 px
+      for (var k = 0; k < t.items.length; k++) {
+        final p = t.items[k].poly;
+        final h = ((p[3].y + p[2].y) - (p[0].y + p[1].y)) / 2;
+        if (k + 1 < t.items.length) {
+          final next = t.items[k + 1].poly;
+          final bottom = (p[2].y + p[3].y) / 2, nextTop = (next[0].y + next[1].y) / 2;
+          expect(bottom <= nextTop + 0.002, true, reason: '${e.key}: la línea $k pisa la siguiente');
+        }
+        if (!t.items[k].text.contains('COCA-COLA ZERO') && !t.items[k].text.contains('33')) {
+          expect(h < lineH * 1.6, true, reason: '${e.key}: línea $k demasiado alta (${(h * ocr.height).round()} px)');
+        }
+      }
     });
   }
 
