@@ -209,7 +209,7 @@ class _Row {
   int? get leadingInt {
     if (sorted.length < 2) return null;
     for (var i = 0; i < math.min(3, sorted.length - 1); i++) {
-      final t = sorted[i].w.text.trim().replaceAll(RegExp(r'^[¡!¿?\[\]|\'"`.,:;(]+'), '');
+      final t = sorted[i].w.text.trim().replaceAll(RegExp(r'''^[¡!¿?\[\]|'"`.,:;(]+'''), '');
       if (_intRe.hasMatch(t)) return int.parse(t);
       if (const {'l', 'I', '|', ']', 'i', '!', '['}.contains(t) && i == 0) return 1; // "1" mal leído
       if (t.length > 2 || parsePriceCents(t) != null) return null;
