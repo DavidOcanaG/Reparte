@@ -66,7 +66,7 @@ const _ocrDigit = {
 
 /// Corrige confusiones típicas del OCR en números ("1,5O" → "1,50", "3/00" → "3,00").
 String _fixNumeric(String s) {
-  var t = s.replaceAllMapped(RegExp(r'^(\d{1,4})/(\d{2})$'), (m) => '${m[1]},${m[2]}');
+  final t = s;
   if (_priceRe.hasMatch(t)) return t;
   final digits = RegExp(r'\d').allMatches(t).length;
   if (digits < 2) return t;
@@ -194,10 +194,38 @@ class _Row {
   double get minY => words.map((w) => w.minY).reduce(math.min);
   double get maxY => words.map((w) => w.maxY).reduce(math.max);
 
-  late final List<(_W, int)> prices = [
-    for (final w in sorted)
-      if (parsePriceCents(w.w.text) case final c?) (w, c),
-  ];
+  late final List<(_W, int)> prices = _computePrices();
+
+  List<(_W, int)> _computePrices() {
+    final strict = [
+      for (final w in sorted)
+        if (parsePriceCents(w.w.text) case final c?) (w, c),
+    ];
+    if (strict.isNotEmpty) {
+      // "3/00": la coma leída como barra (solo si la fila ya tiene otros precios).
+      final slash = RegExp(r'^(\d{1,4})/(\d{2})$');
+      return [
+        for (final w in sorted)
+          if (parsePriceCents(w.w.text) case final c?)
+            (w, c)
+          else if (slash.firstMatch(w.w.text.trim()) case final m?)
+            (w, int.parse(m[1]!) * 100 + int.parse(m[2]!)),
+      ];
+    }
+    // Importes sin coma al final de la fila ("1 HAM. RULO 1250 1250").
+    final bare = RegExp(r'^\d{3,5}$');
+    final tail = <_W>[];
+    for (final w in sorted.reversed) {
+      if (!bare.hasMatch(_stripCurrency(w.w.text)) || tail.length == 2) break;
+      tail.insert(0, w);
+    }
+    if (tail.isEmpty || !sorted.any((w) => _isText(w.w.text) && w.w.text.length >= 3)) return const [];
+    final v = [for (final w in tail) int.parse(_stripCurrency(w.w.text))];
+    final lead = _leadingIntRaw();
+    final ok = (v.length == 2 && (v[0] == v[1] || (lead != null && lead * v[0] == v[1]))) ||
+        (v.length == 1 && lead != null && lead >= 1);
+    return ok ? [for (var i = 0; i < tail.length; i++) (tail[i], v[i])] : const [];
+  }
 
   bool get hasLetters => sorted.any((w) => _isText(w.w.text));
   bool get isSeparator => _sepRe.hasMatch(text.replaceAll(' ', ''));
@@ -206,7 +234,9 @@ class _Row {
       kw.where(_headerKw.contains).isNotEmpty;
 
   /// Cantidad al principio de la fila. Ignora 1-2 restos de ruido del OCR delante ("sI 4 Carbonara").
-  int? get leadingInt {
+  int? get leadingInt => _leadingIntRaw();
+
+  int? _leadingIntRaw() {
     if (sorted.length < 2) return null;
     for (var i = 0; i < math.min(3, sorted.length - 1); i++) {
       final t = sorted[i].w.text.trim().replaceAll(RegExp(r'''^[¡!¿?\[\]|'"`.,:;(]+'''), '');
@@ -225,7 +255,9 @@ class _Row {
     return int.parse(t);
   }
 
-  bool get isPriceOnly => prices.isNotEmpty && !hasLetters;
+  /// Texto "de verdad" (3+ letras), para no confundir restos de ruido con nombres.
+  bool get hasRealText => sorted.any((w) => _isText(w.w.text) && w.w.text.replaceAll(RegExp(r'[^A-Za-zÀ-ÿ]'), '').length >= 3);
+  bool get isPriceOnly => prices.isNotEmpty && !hasRealText;
 }
 
 bool _isText(String s) =>
@@ -279,8 +311,9 @@ ParsedTicket parseTicket(OcrResult r, {ColumnHint? hint}) {
   }
   if (ws.isEmpty) return ParsedTicket(const [], null, 0);
 
-  // 2) Agrupar en filas por Y.
+  // 2) Agrupar en filas por Y (ignorando manchas mucho más altas que el texto).
   final medH = _median(ws.map((w) => w.h).toList());
+  ws.removeWhere((w) => w.h > medH * 2.2);
   ws.sort((a, b) => a.y.compareTo(b.y));
   final rows = <_Row>[];
   for (final w in ws) {
@@ -366,7 +399,7 @@ ParsedTicket parseTicket(OcrResult r, {ColumnHint? hint}) {
       continue;
     }
 
-    if (!row.hasLetters) {
+    if (!row.hasRealText) {
       if (pending != null) {
         pending.amountCents = row.prices.last.$2;
         extents[pending]![1] = math.max(extents[pending]![1], row.maxY);
@@ -523,8 +556,8 @@ int? _findTotal(List<_Row> rows, int from) {
         !kw.contains('PERSONA');
     if (!isTotal) continue;
     if (row.prices.isNotEmpty) return row.prices.last.$2;
-    if (i + 1 < rows.length && rows[i + 1].isPriceOnly) {
-      return rows[i + 1].prices.last.$2;
+    for (var k = i + 1; k < math.min(rows.length, i + 3); k++) {
+      if (rows[k].isPriceOnly) return rows[k].prices.last.$2;
     }
   }
   return null;
