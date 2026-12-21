@@ -10,20 +10,20 @@ dependencies:
   flutter:
     sdk: flutter
   # Versiones: el workflow "Bootstrap" fija las últimas compatibles.
-  cloud_firestore: any
-  firebase_auth: any
-  firebase_core: any
-  google_mlkit_text_recognition: any
-  image: any
-  image_picker: any
-  qr_flutter: any
-  share_plus: any
-  shared_preferences: any
+  cloud_firestore: ^7.3.0
+  firebase_auth: ^7.2.0
+  firebase_core: ^5.3.0
+  google_mlkit_text_recognition: ^1.0.3
+  image: ^4.13.1
+  image_picker: ^1.2.4
+  qr_flutter: ^4.1.0
+  share_plus: ^13.3.1
+  shared_preferences: ^2.5.6
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
-  flutter_lints: any
+  flutter_lints: ^6.0.0
 
 flutter:
   uses-material-design: true
