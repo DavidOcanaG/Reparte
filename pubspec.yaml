@@ -1,0 +1,29 @@
+name: reparte
+description: Divide la cuenta de un ticket haciendo una foto.
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.8.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  # Versiones: el workflow "Bootstrap" fija las últimas compatibles.
+  cloud_firestore: any
+  firebase_auth: any
+  firebase_core: any
+  google_mlkit_text_recognition: any
+  image: any
+  image_picker: any
+  qr_flutter: any
+  share_plus: any
+  shared_preferences: any
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: any
+
+flutter:
+  uses-material-design: true

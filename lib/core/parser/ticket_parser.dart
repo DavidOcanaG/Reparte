@@ -1,0 +1,424 @@
+/// Parser de tickets: a partir de las palabras del OCR obtiene, por cada fila de
+/// artículo, la cantidad, el importe y la zona de la foto; y el TOTAL del ticket.
+///
+/// No interpreta nombres: el usuario ve la foto y toca lo que ha tomado.
+library;
+
+import 'dart:math' as math;
+
+import 'ocr_types.dart';
+
+class ParsedItem {
+  int qty;
+  int amountCents;
+  String text;
+
+  /// Polígono (TL, TR, BR, BL) en coordenadas normalizadas 0..1 de la imagen.
+  List<Pt> poly;
+
+  ParsedItem({
+    required this.qty,
+    required this.amountCents,
+    required this.text,
+    required this.poly,
+  });
+
+  @override
+  String toString() => '$qty x "$text" = $amountCents';
+}
+
+class ParsedTicket {
+  final List<ParsedItem> items;
+  final int? totalCents;
+  final double angleDeg;
+
+  const ParsedTicket(this.items, this.totalCents, this.angleDeg);
+
+  int get sumCents => items.fold(0, (a, b) => a + b.amountCents);
+  bool get sumMatches => totalCents != null && totalCents == sumCents;
+}
+
+/// Posiciones X (en píxeles de la imagen original) de las columnas que el
+/// usuario ha indicado a mano, cuando el reconocimiento automático falla.
+class ColumnHint {
+  final Pt qty;
+  final Pt amount;
+  const ColumnHint({required this.qty, required this.amount});
+}
+
+// ---------------------------------------------------------------- tokens
+
+final _priceRe = RegExp(r'^-?\d{1,4}(?:[.,]\d{3})*[.,]\d{2}$');
+final _intRe = RegExp(r'^\d{1,3}$');
+final _letterRe = RegExp(r'[A-Za-zÀ-ÿ]');
+final _sepRe = RegExp(r'^[-=_.·*~—–]{5,}$');
+
+String _stripCurrency(String s) =>
+    s.replaceAll('€', '').replaceAll(RegExp(r'EUR$', caseSensitive: false), '').trim();
+
+/// Devuelve céntimos si el texto es un precio ("7,50", "€21.00", "1.234,50 €").
+int? parsePriceCents(String raw) {
+  final s = _stripCurrency(raw);
+  if (!_priceRe.hasMatch(s)) return null;
+  final neg = s.startsWith('-');
+  final digits = s.replaceAll('-', '');
+  final decSep = digits.length - 3; // último separador = decimales
+  final intPart = digits.substring(0, decSep).replaceAll(RegExp(r'[.,]'), '');
+  final dec = digits.substring(decSep + 1);
+  final v = int.parse(intPart) * 100 + int.parse(dec);
+  return neg ? -v : v;
+}
+
+bool _isCurrencyToken(String s) {
+  final t = s.trim().toUpperCase();
+  return t == '€' || t == 'EUR';
+}
+
+String _norm(String s) {
+  const from = 'ÁÀÄÂÉÈËÊÍÌÏÎÓÒÖÔÚÙÜÛÑÇ';
+  const to = 'AAAAEEEEIIIIOOOOUUUUNC';
+  final up = s.toUpperCase();
+  final b = StringBuffer();
+  for (final r in up.runes) {
+    final ch = String.fromCharCode(r);
+    final i = from.indexOf(ch);
+    b.write(i >= 0 ? to[i] : ch);
+  }
+  return b.toString();
+}
+
+Set<String> _wordsOf(String s) => _norm(s)
+    .split(RegExp(r'[^A-Z0-9%]+'))
+    .where((w) => w.isNotEmpty)
+    .toSet();
+
+const _headerKw = {
+  'UTS', 'UDS', 'UD', 'UNID', 'UNIDADES', 'CANT', 'CANTIDAD', 'QTY', 'QTA',
+  'PRODUCTE', 'PRODUCTO', 'DESCRIPCION', 'DESCRIPCIO', 'ARTICULO', 'ARTICLE',
+  'CONCEPTO', 'DESCRIZIONE', 'IMPORT', 'IMPORTE', 'IMPORTO', 'PRECIO', 'PREU',
+  'PREZZO', 'PVP',
+};
+
+const _stopKw = {
+  'TOTAL', 'TOTALE', 'SUBTOTAL', 'BASE', 'BASES', 'IVA', 'IGIC', 'ENTREGADO',
+  'CAMBIO', 'EFECTIVO', 'TARJETA', 'PENDIENTE', 'COBRO', 'FOOD', 'BEVERAGE',
+  'PERSONA', 'IMPONIBLE', 'CUOTA',
+};
+
+// ---------------------------------------------------------------- filas
+
+class _W {
+  final OcrWord w;
+  final double x, y, minX, maxX, minY, maxY, h;
+  _W(this.w, this.x, this.y, this.minX, this.maxX, this.minY, this.maxY, this.h);
+}
+
+class _Row {
+  final List<_W> words = [];
+  double sumY = 0;
+  double get meanY => sumY / words.length;
+  void add(_W w) {
+    words.add(w);
+    sumY += w.y;
+  }
+
+  late final List<_W> sorted = [...words]..sort((a, b) => a.x.compareTo(b.x));
+  late final String text = sorted.map((w) => w.w.text).join(' ');
+  late final Set<String> kw = _wordsOf(text);
+  double get minY => words.map((w) => w.minY).reduce(math.min);
+  double get maxY => words.map((w) => w.maxY).reduce(math.max);
+
+  late final List<(_W, int)> prices = [
+    for (final w in sorted)
+      if (parsePriceCents(w.w.text) case final c?) (w, c),
+  ];
+
+  bool get hasLetters => sorted.any((w) => _isText(w.w.text));
+  bool get isSeparator => _sepRe.hasMatch(text.replaceAll(' ', ''));
+  bool get hasStop => kw.any(_stopKw.contains) ||
+      kw.any((k) => k.startsWith('TOTAL'));
+  bool get isHeader => !hasStop && prices.isEmpty &&
+      kw.where(_headerKw.contains).isNotEmpty;
+
+  int? get leadingInt {
+    if (sorted.isEmpty) return null;
+    final t = sorted.first.w.text.trim();
+    return _intRe.hasMatch(t) ? int.parse(t) : null;
+  }
+
+  bool get isPriceOnly => prices.isNotEmpty && !hasLetters;
+}
+
+bool _isText(String s) =>
+    _letterRe.hasMatch(s) && !_isCurrencyToken(s) && parsePriceCents(s) == null;
+
+double _median(List<double> v) {
+  if (v.isEmpty) return 0;
+  final s = [...v]..sort();
+  return s[s.length ~/ 2];
+}
+
+double estimateAngle(OcrResult r) {
+  final angles = <double>[];
+  final longOnes = <double>[];
+  for (final l in r.lines) {
+    if (l.corners.length < 4) continue;
+    final a = l.corners[0], b = l.corners[1];
+    final len = math.sqrt(math.pow(b.x - a.x, 2) + math.pow(b.y - a.y, 2));
+    if (len < 5) continue;
+    final ang = math.atan2(b.y - a.y, b.x - a.x);
+    angles.add(ang);
+    if (len > r.width * 0.15) longOnes.add(ang);
+  }
+  final m = _median(longOnes.isNotEmpty ? longOnes : angles);
+  const lim = 30 * math.pi / 180;
+  return m.clamp(-lim, lim);
+}
+
+// ---------------------------------------------------------------- parser
+
+ParsedTicket parseTicket(OcrResult r, {ColumnHint? hint}) {
+  final angle = estimateAngle(r);
+  final center = Pt(r.width / 2, r.height / 2);
+
+  // 1) Enderezar: rotamos todo -angle para que las filas queden horizontales.
+  final ws = <_W>[];
+  for (final w in r.words) {
+    if (w.text.trim().isEmpty) continue;
+    final cs = w.corners.map((p) => p.rotate(-angle, center)).toList();
+    final c = w.center.rotate(-angle, center);
+    ws.add(_W(
+      w,
+      c.x,
+      c.y,
+      cs.map((p) => p.x).reduce(math.min),
+      cs.map((p) => p.x).reduce(math.max),
+      cs.map((p) => p.y).reduce(math.min),
+      cs.map((p) => p.y).reduce(math.max),
+      w.height,
+    ));
+  }
+  if (ws.isEmpty) return ParsedTicket(const [], null, 0);
+
+  // 2) Agrupar en filas por Y.
+  final medH = _median(ws.map((w) => w.h).toList());
+  ws.sort((a, b) => a.y.compareTo(b.y));
+  final rows = <_Row>[];
+  for (final w in ws) {
+    if (rows.isNotEmpty && (w.y - rows.last.meanY).abs() <= medH * 0.55) {
+      rows.last.add(w);
+    } else {
+      rows.add(_Row()..add(w));
+    }
+  }
+
+  bool isItemCandidate(_Row row) =>
+      row.prices.isNotEmpty && row.hasLetters && !row.hasStop;
+
+  // 3) Inicio: tras la última cabecera previa al primer artículo.
+  final firstItem = rows.indexWhere(isItemCandidate);
+  if (firstItem < 0) return ParsedTicket(const [], _findTotal(rows, 0), angle * 180 / math.pi);
+  var start = firstItem;
+  for (var i = firstItem - 1; i >= 0; i--) {
+    if (rows[i].isHeader) {
+      start = i + 1;
+      break;
+    }
+  }
+  // Saltar separadores justo después de la cabecera.
+  while (start < firstItem && (rows[start].isSeparator || !rows[start].hasLetters && rows[start].prices.isEmpty)) {
+    start++;
+  }
+
+  // 4) Fin: primer separador tras algún artículo, fila con palabra de corte, o TOTAL.
+  var end = rows.length;
+  var seenItem = false;
+  for (var i = start; i < rows.length; i++) {
+    final row = rows[i];
+    if (row.hasStop) {
+      end = i;
+      break;
+    }
+    if (row.isSeparator && seenItem) {
+      end = i;
+      break;
+    }
+    if (row.prices.isNotEmpty) seenItem = true;
+  }
+
+  final total = _findTotal(rows, end);
+
+  // Posiciones de columnas indicadas por el usuario (en el marco enderezado).
+  final hq = hint?.qty.rotate(-angle, center).x;
+  final ha = hint?.amount.rotate(-angle, center).x;
+
+  // 5) Artículos.
+  final items = <ParsedItem>[];
+  final extents = <ParsedItem, List<double>>{}; // minY, maxY (marco enderezado)
+  double bandMinX = double.infinity, bandMaxX = -double.infinity;
+  ParsedItem? pending; // fila con nombre cuyo precio viene en la fila siguiente
+
+  for (var i = start; i < end; i++) {
+    final row = rows[i];
+    if (row.isSeparator) continue;
+    final next = i + 1 < end ? rows[i + 1] : null;
+
+    if (row.prices.isEmpty) {
+      if (!row.hasLetters) continue;
+      if (next != null && next.isPriceOnly && row.leadingInt != null) {
+        pending = ParsedItem(
+          qty: row.leadingInt!,
+          amountCents: 0,
+          text: _textOf(row),
+          poly: const [],
+        );
+        items.add(pending);
+        extents[pending] = [row.minY, row.maxY];
+      } else if (items.isNotEmpty) {
+        // Nombre partido en dos líneas: lo añadimos al artículo anterior.
+        items.last.text = '${items.last.text} ${_textOf(row)}'.trim();
+        extents[items.last]![1] = math.max(extents[items.last]![1], row.maxY);
+      }
+      _growBand(row, (a, b) {
+        bandMinX = math.min(bandMinX, a);
+        bandMaxX = math.max(bandMaxX, b);
+      });
+      continue;
+    }
+
+    if (!row.hasLetters) {
+      if (pending != null) {
+        pending.amountCents = row.prices.last.$2;
+        extents[pending]![1] = math.max(extents[pending]![1], row.maxY);
+        pending = null;
+        _growBand(row, (a, b) {
+          bandMinX = math.min(bandMinX, a);
+          bandMaxX = math.max(bandMaxX, b);
+        });
+      }
+      continue;
+    }
+    pending = null;
+
+    final (qty, amount) = (hq != null && ha != null)
+        ? _qtyAmountFromHint(row, hq, ha)
+        : _qtyAmount(row);
+    final it = ParsedItem(qty: qty, amountCents: amount, text: _textOf(row), poly: const []);
+    items.add(it);
+    extents[it] = [row.minY, row.maxY];
+    _growBand(row, (a, b) {
+      bandMinX = math.min(bandMinX, a);
+      bandMaxX = math.max(bandMaxX, b);
+    });
+  }
+
+  items.removeWhere((it) => it.amountCents == 0);
+
+  // 6) Polígonos: banda a lo ancho del bloque de artículos, des-rotada a la foto.
+  final pad = medH * 0.25;
+  for (final it in items) {
+    final e = extents[it]!;
+    final corners = [
+      Pt(bandMinX - pad, e[0] - pad),
+      Pt(bandMaxX + pad, e[0] - pad),
+      Pt(bandMaxX + pad, e[1] + pad),
+      Pt(bandMinX - pad, e[1] + pad),
+    ].map((p) => p.rotate(angle, center)).map((p) => Pt(
+          (p.x / r.width).clamp(0.0, 1.0),
+          (p.y / r.height).clamp(0.0, 1.0),
+        ));
+    it.poly = corners.toList();
+  }
+
+  return ParsedTicket(items, total, angle * 180 / math.pi);
+}
+
+void _growBand(_Row row, void Function(double, double) f) =>
+    f(row.sorted.first.minX, row.sorted.last.maxX);
+
+String _textOf(_Row row) {
+  final parts = <String>[];
+  for (var i = 0; i < row.sorted.length; i++) {
+    final t = row.sorted[i].w.text;
+    if (i == 0 && _intRe.hasMatch(t.trim())) continue;
+    if (_isCurrencyToken(t) || parsePriceCents(t) != null) continue;
+    parts.add(t);
+  }
+  return parts.join(' ').trim();
+}
+
+(int, int) _qtyAmount(_Row row) {
+  final prices = row.prices.map((p) => p.$2).toList();
+  final amount = prices.last;
+  final others = prices.sublist(0, prices.length - 1);
+  final lead = row.leadingInt;
+  int qty;
+  if (lead != null && lead > 0) {
+    qty = lead;
+  } else if (others.length >= 2) {
+    // [cantidad, precio unitario, importe] (p. ej. "2,00 2,20 4,40")
+    qty = others.first % 100 == 0 ? others.first ~/ 100 : 1;
+  } else if (others.length == 1) {
+    final o = others.first;
+    if (o == amount || o <= 0) {
+      qty = 1;
+    } else if (amount % o == 0) {
+      qty = amount ~/ o; // o es el precio unitario
+    } else if (o % 100 == 0 && o ~/ 100 <= 99) {
+      qty = o ~/ 100; // o es la cantidad con decimales ("2,00")
+    } else {
+      qty = 1;
+    }
+  } else {
+    qty = 1;
+  }
+  return (qty.clamp(1, 999), amount);
+}
+
+(int, int) _qtyAmountFromHint(_Row row, double qx, double ax) {
+  _W? nearest(double x, bool Function(_W) ok) {
+    _W? best;
+    for (final w in row.sorted) {
+      if (!ok(w)) continue;
+      if (best == null || (w.x - x).abs() < (best.x - x).abs()) best = w;
+    }
+    return best;
+  }
+
+  final a = nearest(ax, (w) => parsePriceCents(w.w.text) != null);
+  if (a == null) return _qtyAmount(row);
+  final amount = parsePriceCents(a.w.text)!;
+  final q = nearest(qx, (w) =>
+      !identical(w, a) &&
+      (_intRe.hasMatch(w.w.text.trim()) || parsePriceCents(w.w.text) != null));
+  var qty = 1;
+  if (q != null) {
+    final t = q.w.text.trim();
+    if (_intRe.hasMatch(t)) {
+      qty = int.parse(t);
+    } else {
+      final c = parsePriceCents(t)!;
+      if (c % 100 == 0) qty = c ~/ 100;
+    }
+  }
+  return (qty.clamp(1, 999), amount);
+}
+
+int? _findTotal(List<_Row> rows, int from) {
+  for (var i = from; i < rows.length; i++) {
+    final row = rows[i];
+    final kw = row.kw;
+    final isTotal = kw.any((k) => k == 'TOTAL' || k == 'TOTALE' || k.startsWith('TOTAL')) &&
+        !kw.contains('SUBTOTAL') &&
+        !kw.contains('IVA') &&
+        !kw.contains('BASE') &&
+        !kw.contains('BASES') &&
+        !kw.contains('PERSONA');
+    if (!isTotal) continue;
+    if (row.prices.isNotEmpty) return row.prices.last.$2;
+    if (i + 1 < rows.length && rows[i + 1].isPriceOnly) {
+      return rows[i + 1].prices.last.$2;
+    }
+  }
+  return null;
+}

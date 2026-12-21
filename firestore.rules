@@ -1,0 +1,26 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{db}/documents {
+    function signedIn() { return request.auth != null; }
+    function alive(d) { return d.expiresAt == null || d.expiresAt > request.time; }
+
+    match /sessions/{code} {
+      allow get: if signedIn() && resource != null && alive(resource.data);
+      allow list: if false;
+      allow create: if signedIn() && request.resource.data.owner == request.auth.uid;
+      // El creador puede cambiarlo todo; los invitados solo lo que marcan y añadirse.
+      allow update: if signedIn() && alive(resource.data) && (
+        resource.data.owner == request.auth.uid ||
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['claims', 'people'])
+      );
+      allow delete: if signedIn() && resource.data.owner == request.auth.uid;
+    }
+
+    match /images/{code} {
+      allow get: if signedIn() && resource != null && alive(resource.data);
+      allow list: if false;
+      allow create: if signedIn() && request.resource.data.owner == request.auth.uid;
+      allow update, delete: if signedIn() && resource.data.owner == request.auth.uid;
+    }
+  }
+}
