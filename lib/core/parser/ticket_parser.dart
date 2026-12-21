@@ -457,8 +457,14 @@ ParsedTicket parseTicket(OcrResult r, {ColumnHint? hint}) {
     it.poly = corners.toList();
   }
 
-  final finalTotal = total ?? totalFromSum;
-  if (finalTotal != null) reconcile(items, finalTotal);
+  var finalTotal = total ?? totalFromSum;
+  if (finalTotal != null) {
+    reconcile(items, finalTotal);
+    // Total mal leído ("233.00" por "238.00"): si la suma es esa misma cifra con un
+    // dígito de los que el OCR confunde, el bueno es el de la suma.
+    final sum = items.fold(0, (a, b) => a + b.amountCents);
+    if (sum != finalTotal && _digitVariants(finalTotal).contains(sum)) finalTotal = sum;
+  }
   return ParsedTicket(items, finalTotal, angle * 180 / math.pi);
 }
 
