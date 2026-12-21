@@ -16,6 +16,9 @@ class ParsedItem {
   /// Polígono (TL, TR, BR, BL) en coordenadas normalizadas 0..1 de la imagen.
   List<Pt> poly;
 
+  /// Importe alternativo (cantidad × precio unitario) por si el OCR leyó mal el importe.
+  int? altAmountCents;
+
   ParsedItem({
     required this.qty,
     required this.amountCents,
@@ -424,6 +427,10 @@ ParsedTicket parseTicket(OcrResult r, {ColumnHint? hint}) {
       break;
     }
     final it = ParsedItem(qty: qty, amountCents: amount, text: _textOf(row), poly: const []);
+    if (row.prices.length >= 2) {
+      final unit = row.prices[row.prices.length - 2].$2;
+      if (unit * qty != amount && unit > 0) it.altAmountCents = unit * qty;
+    }
     items.add(it);
     extents[it] = [row.minY, row.maxY];
     _growBand(row, (a, b) {
@@ -450,7 +457,21 @@ ParsedTicket parseTicket(OcrResult r, {ColumnHint? hint}) {
     it.poly = corners.toList();
   }
 
-  return ParsedTicket(items, total ?? totalFromSum, angle * 180 / math.pi);
+  final finalTotal = total ?? totalFromSum;
+  // Si no cuadra, probar a corregir UNA línea con cantidad × precio unitario.
+  if (finalTotal != null) {
+    final sum = items.fold(0, (a, b) => a + b.amountCents);
+    if (sum != finalTotal) {
+      for (final it in items) {
+        final alt = it.altAmountCents;
+        if (alt != null && sum - it.amountCents + alt == finalTotal) {
+          it.amountCents = alt;
+          break;
+        }
+      }
+    }
+  }
+  return ParsedTicket(items, finalTotal, angle * 180 / math.pi);
 }
 
 void _growBand(_Row row, void Function(double, double) f) =>
