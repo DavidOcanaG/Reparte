@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Reparte · diagnóstico OCR</title>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@6/dist/tesseract.min.js"></script>
+<script src="ocr.js"></script>
+<style>body{font:14px system-ui;margin:12px}canvas{width:48%;border:1px solid #ccc;vertical-align:top}pre{white-space:pre-wrap;background:#f5f5f5;padding:8px;font-size:12px}</style>
+</head><body>
+<p><input type="file" id="f" accept="image/*"> <span id="st"></span></p>
+<div id="out"></div><pre id="txt"></pre>
+<script>
+document.getElementById('f').onchange = async (e) => {
+  const file = e.target.files[0]; if (!file) return;
+  const st = document.getElementById('st'); st.textContent = 'leyendo…';
+  const src = await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(file); });
+  const t0 = performance.now();
+  try {
+    await window.reparteOcr(src);
+    const d = window.__reparteDebug;
+    st.textContent = `ok en ${((performance.now() - t0) / 1000).toFixed(1)} s · ángulo ${(d.angle * 180 / Math.PI).toFixed(1)}°`;
+    const out = document.getElementById('out'); out.innerHTML = ''; out.append(d.color, d.bin);
+    document.getElementById('txt').textContent = d.text;
+  } catch (err) { st.textContent = 'Error: ' + err; }
+};
+</script></body></html>

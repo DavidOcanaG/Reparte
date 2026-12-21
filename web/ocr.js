@@ -196,7 +196,7 @@
     let data;
     try {
       await worker.setParameters({ tessedit_pageseg_mode: '6', preserve_interword_spaces: '1' });
-      ({ data } = await worker.recognize(bin, {}, { blocks: true, text: false }));
+      ({ data } = await worker.recognize(bin, {}, { blocks: true, text: true }));
     } finally {
       await worker.terminate();
     }
@@ -208,6 +208,7 @@
         words: (l.words || []).map(w => ({ text: w.text, bbox: w.bbox })),
       });
     }
+    window.__reparteDebug = { color, bin, box, angle, text: data.text };
     return JSON.stringify({
       image: color.toDataURL('image/jpeg', 0.85),
       width: W, height: H, lines,
