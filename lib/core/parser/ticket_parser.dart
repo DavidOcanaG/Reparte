@@ -410,7 +410,7 @@ ParsedTicket parseTicket(OcrResult r, {ColumnHint? hint}) {
         );
         items.add(pending);
         extents[pending] = [row.coreTop, row.coreBottom];
-      } else if (items.isNotEmpty && row.hasRealText &&
+      } else if (items.isNotEmpty && row.hasRealText && row.core.length <= 5 &&
           row.coreTop - extents[items.last]![1] < medH * 1.5) {
         // Nombre partido en dos líneas: lo añadimos al artículo anterior.
         items.last.text = '${items.last.text} ${_textOf(row)}'.trim();
