@@ -75,11 +75,27 @@
   // Zona del ticket: se buscan líneas de texto (caracteres alineados) y se toma el
   // bloque principal, ampliándolo con las líneas que caen encima o debajo.
   // No depende del color del fondo (mesa, bandeja metálica, mantel...).
+  // Reduce por mitades (equivale a promediar píxeles): evita el ruido del
+  // redimensionado rápido de algunos navegadores.
+  function downscale(img, w, h) {
+    let src = img, sw = img.width, sh = img.height;
+    while (sw / 2 >= w && sh / 2 >= h) {
+      const nw = Math.round(sw / 2), nh = Math.round(sh / 2);
+      const c = canvas(nw, nh), x = c.getContext('2d');
+      x.imageSmoothingEnabled = true; x.imageSmoothingQuality = 'high';
+      x.drawImage(src, 0, 0, sw, sh, 0, 0, nw, nh);
+      src = c; sw = nw; sh = nh;
+    }
+    const c = canvas(w, h), x = c.getContext('2d');
+    x.imageSmoothingEnabled = true; x.imageSmoothingQuality = 'high';
+    x.drawImage(src, 0, 0, sw, sh, 0, 0, w, h);
+    return c;
+  }
+
   function textBox(img) {
     const s = 1000 / Math.max(img.width, img.height);
     const w = Math.round(img.width * s), h = Math.round(img.height * s);
-    const c = canvas(w, h);
-    c.getContext('2d').drawImage(img, 0, 0, w, h);
+    const c = downscale(img, w, h);
     const g = grayOf(c), I = integral(g, w, h);
     const ink = new Uint8Array(w * h);
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
@@ -186,7 +202,7 @@
           if (ink[q] && !seen[q]) { seen[q] = 1; stack.push(q); }
         }
       }
-      const keep = comp.length >= 12 && (y1 - y0) <= h * 0.08 && (x1 - x0) <= w * 0.5;
+      const keep = comp.length >= 25 && (y1 - y0) <= h * 0.08 && (x1 - x0) <= w * 0.5;
       if (keep) for (const p of comp) out[p] = 1;
     }
     return out;
@@ -200,12 +216,14 @@
     const scale = Math.min(2000, Math.max(1400, box.w)) / box.w;
     const W = Math.round(box.w * scale), H = Math.round(box.h * scale);
 
-    const crop = canvas(W, H);
-    crop.getContext('2d').drawImage(img, box.x, box.y, box.w, box.h, 0, 0, W, H);
+    const crop = canvas(W, H), kctx = crop.getContext('2d');
+    kctx.imageSmoothingEnabled = true; kctx.imageSmoothingQuality = 'high';
+    kctx.drawImage(img, box.x, box.y, box.w, box.h, 0, 0, W, H);
     const angle = skewAngle(binarize(grayOf(crop), W, H), W, H);
 
     // Foto recortada y enderezada: es la que verá el usuario.
     const color = canvas(W, H), cctx = color.getContext('2d');
+    cctx.imageSmoothingEnabled = true; cctx.imageSmoothingQuality = 'high';
     cctx.fillStyle = '#fff'; cctx.fillRect(0, 0, W, H);
     cctx.translate(W / 2, H / 2); cctx.rotate(angle); cctx.drawImage(crop, -W / 2, -H / 2);
 
