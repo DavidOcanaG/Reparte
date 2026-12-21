@@ -1,23 +1,216 @@
-// OCR en el navegador (solo para la versión web de pruebas). La app usa ML Kit.
-window.reparteOcr = async function (dataUrl) {
-  const worker = await Tesseract.createWorker('spa');
-  try {
-    await worker.setParameters({ tessedit_pageseg_mode: '6', preserve_interword_spaces: '1' });
-    const { data } = await worker.recognize(dataUrl, {}, { blocks: true, text: false });
-    const lines = [];
-    for (const b of data.blocks || []) {
-      for (const p of b.paragraphs || []) {
-        for (const l of p.lines || []) {
-          lines.push({
-            bbox: l.bbox,
-            baseline: l.baseline,
-            words: (l.words || []).map(w => ({ text: w.text, bbox: w.bbox })),
-          });
-        }
+// OCR en el navegador (solo para la versión web de pruebas; la app usa ML Kit).
+// 1) recorta el papel del ticket, 2) lo endereza, 3) lo binariza y limpia el ruido,
+// 4) Tesseract. Devuelve la foto recortada y enderezada (para mostrarla) y las palabras.
+(function () {
+  function loadImage(src) {
+    return new Promise((res, rej) => {
+      const im = new Image();
+      im.onload = () => res(im);
+      im.onerror = rej;
+      im.src = src;
+    });
+  }
+
+  function canvas(w, h) {
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    return c;
+  }
+
+  function integral(src, w, h) {
+    const I = new Float64Array((w + 1) * (h + 1));
+    for (let y = 0; y < h; y++) {
+      let row = 0;
+      for (let x = 0; x < w; x++) {
+        row += src[y * w + x];
+        I[(y + 1) * (w + 1) + x + 1] = I[y * (w + 1) + x + 1] + row;
       }
     }
-    return JSON.stringify(lines);
-  } finally {
-    await worker.terminate();
+    return I;
   }
-};
+
+  function boxSum(I, w, h, x, y, r) {
+    const x0 = Math.max(0, x - r), y0 = Math.max(0, y - r);
+    const x1 = Math.min(w, x + r + 1), y1 = Math.min(h, y + r + 1);
+    const W = w + 1;
+    return [I[y1 * W + x1] - I[y0 * W + x1] - I[y1 * W + x0] + I[y0 * W + x0], (x1 - x0) * (y1 - y0)];
+  }
+
+  // Erosión / dilatación con caja (sobre máscara 0/1).
+  function morph(mask, w, h, r, dilate) {
+    const I = integral(mask, w, h);
+    const out = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const [s, n] = boxSum(I, w, h, x, y, r);
+      out[y * w + x] = dilate ? (s > 0 ? 1 : 0) : (s === n ? 1 : 0);
+    }
+    return out;
+  }
+
+  // Rectángulo del papel (zona clara, poco saturada y lisa).
+  function paperBox(img) {
+    const s = 500 / Math.max(img.width, img.height);
+    const w = Math.round(img.width * s), h = Math.round(img.height * s);
+    const c = canvas(w, h), ctx = c.getContext('2d');
+    ctx.drawImage(img, 0, 0, w, h);
+    const d = ctx.getImageData(0, 0, w, h).data;
+    const g = new Float64Array(w * h), g2 = new Float64Array(w * h), sat = new Float64Array(w * h);
+    for (let i = 0; i < w * h; i++) {
+      const r = d[i * 4], gg = d[i * 4 + 1], b = d[i * 4 + 2];
+      const v = 0.299 * r + 0.587 * gg + 0.114 * b;
+      const mx = Math.max(r, gg, b), mn = Math.min(r, gg, b);
+      g[i] = v; g2[i] = v * v; sat[i] = mx === 0 ? 0 : (mx - mn) / mx * 255;
+    }
+    const sorted = Array.from(g).sort((a, b) => a - b);
+    const bright = sorted[Math.floor(sorted.length * 0.9)];
+    const I = integral(g, w, h), I2 = integral(g2, w, h);
+    let mask = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const [s1, n] = boxSum(I, w, h, x, y, 4);
+      const [s2] = boxSum(I2, w, h, x, y, 4);
+      const m = s1 / n, sd = Math.sqrt(Math.max(0, s2 / n - m * m));
+      const i = y * w + x;
+      mask[i] = (m > bright * 0.72 && sat[i] < 70 && sd < 30) ? 1 : 0;
+    }
+    mask = morph(morph(mask, w, h, 2, false), w, h, 2, true);     // apertura
+    mask = morph(morph(mask, w, h, 12, true), w, h, 12, false);   // cierre
+    // Componente conexa más grande.
+    const lab = new Int32Array(w * h).fill(-1);
+    let best = null;
+    const stack = [];
+    for (let i = 0; i < w * h; i++) {
+      if (!mask[i] || lab[i] >= 0) continue;
+      let area = 0, x0 = w, y0 = h, x1 = 0, y1 = 0;
+      stack.push(i); lab[i] = i;
+      while (stack.length) {
+        const p = stack.pop(), px = p % w, py = (p - px) / w;
+        area++;
+        if (px < x0) x0 = px; if (px > x1) x1 = px; if (py < y0) y0 = py; if (py > y1) y1 = py;
+        const nb = [p - 1, p + 1, p - w, p + w];
+        for (let k = 0; k < 4; k++) {
+          const q = nb[k];
+          if (q < 0 || q >= w * h) continue;
+          if ((k === 0 && px === 0) || (k === 1 && px === w - 1)) continue;
+          if (mask[q] && lab[q] < 0) { lab[q] = i; stack.push(q); }
+        }
+      }
+      if (!best || area > best.area) best = { area, x0, y0, x1, y1 };
+    }
+    if (!best || best.area < w * h * 0.05) return { x: 0, y: 0, w: img.width, h: img.height };
+    const pad = 6;
+    const x0 = Math.max(0, best.x0 - pad), y0 = Math.max(0, best.y0 - pad);
+    const x1 = Math.min(w, best.x1 + pad + 1), y1 = Math.min(h, best.y1 + pad + 1);
+    return { x: x0 / s, y: y0 / s, w: (x1 - x0) / s, h: (y1 - y0) / s };
+  }
+
+  function grayOf(c) {
+    const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+    const g = new Float64Array(c.width * c.height);
+    for (let i = 0; i < g.length; i++) g[i] = 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2];
+    return g;
+  }
+
+  // Umbral adaptativo por media local (como OpenCV ADAPTIVE_THRESH_MEAN_C). 1 = tinta.
+  function binarize(g, w, h) {
+    const I = integral(g, w, h), ink = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const [s, n] = boxSum(I, w, h, x, y, 20);
+      ink[y * w + x] = g[y * w + x] <= s / n - 15 ? 1 : 0;
+    }
+    return ink;
+  }
+
+  // Ángulo (radianes) que deja las filas de texto horizontales.
+  function skewAngle(ink, w, h) {
+    const step = Math.max(1, Math.round(Math.max(w, h) / 800));
+    const pts = [];
+    for (let y = 0; y < h; y += step) for (let x = 0; x < w; x += step) {
+      if (ink[y * w + x]) pts.push(x - w / 2, y - h / 2);
+    }
+    let best = 0, bestV = -1;
+    const bins = Math.ceil((w + h) / step) + 2;
+    for (let deg = -10; deg <= 10.001; deg += 0.5) {
+      const a = deg * Math.PI / 180, sn = Math.sin(a), cs = Math.cos(a);
+      const hist = new Float64Array(bins);
+      for (let i = 0; i < pts.length; i += 2) {
+        const yy = (pts[i] * sn + pts[i + 1] * cs) / step + bins / 2;
+        hist[yy | 0]++;
+      }
+      let m = 0; for (const v of hist) m += v; m /= bins;
+      let v = 0; for (const x of hist) v += (x - m) * (x - m);
+      if (v > bestV) { bestV = v; best = a; }
+    }
+    return best;
+  }
+
+  // Quita motas y manchas grandes (texturas del fondo, cubiertos...).
+  function despeckle(ink, w, h) {
+    const seen = new Uint8Array(w * h), out = new Uint8Array(w * h);
+    const stack = [], comp = [];
+    for (let i = 0; i < w * h; i++) {
+      if (!ink[i] || seen[i]) continue;
+      comp.length = 0; stack.push(i); seen[i] = 1;
+      let x0 = w, y0 = h, x1 = 0, y1 = 0;
+      while (stack.length) {
+        const p = stack.pop(); comp.push(p);
+        const px = p % w, py = (p - px) / w;
+        if (px < x0) x0 = px; if (px > x1) x1 = px; if (py < y0) y0 = py; if (py > y1) y1 = py;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          const nx = px + dx, ny = py + dy;
+          if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+          const q = ny * w + nx;
+          if (ink[q] && !seen[q]) { seen[q] = 1; stack.push(q); }
+        }
+      }
+      const keep = comp.length >= 12 && (y1 - y0) <= h * 0.08 && (x1 - x0) <= w * 0.5;
+      if (keep) for (const p of comp) out[p] = 1;
+    }
+    return out;
+  }
+
+  window.reparteOcr = async function (dataUrl) {
+    const img = await loadImage(dataUrl);
+    const box = paperBox(img);
+    const scale = Math.min(2000, Math.max(1400, box.w)) / box.w;
+    const W = Math.round(box.w * scale), H = Math.round(box.h * scale);
+
+    const crop = canvas(W, H);
+    crop.getContext('2d').drawImage(img, box.x, box.y, box.w, box.h, 0, 0, W, H);
+    const angle = skewAngle(binarize(grayOf(crop), W, H), W, H);
+
+    // Foto recortada y enderezada: es la que verá el usuario.
+    const color = canvas(W, H), cctx = color.getContext('2d');
+    cctx.fillStyle = '#fff'; cctx.fillRect(0, 0, W, H);
+    cctx.translate(W / 2, H / 2); cctx.rotate(angle); cctx.drawImage(crop, -W / 2, -H / 2);
+
+    const ink = despeckle(binarize(grayOf(color), W, H), W, H);
+    const bin = canvas(W, H), bctx = bin.getContext('2d');
+    const id = bctx.createImageData(W, H);
+    for (let i = 0; i < W * H; i++) {
+      const v = ink[i] ? 0 : 255;
+      id.data[i * 4] = id.data[i * 4 + 1] = id.data[i * 4 + 2] = v; id.data[i * 4 + 3] = 255;
+    }
+    bctx.putImageData(id, 0, 0);
+
+    const worker = await Tesseract.createWorker('spa');
+    let data;
+    try {
+      await worker.setParameters({ tessedit_pageseg_mode: '6', preserve_interword_spaces: '1' });
+      ({ data } = await worker.recognize(bin, {}, { blocks: true, text: false }));
+    } finally {
+      await worker.terminate();
+    }
+    const lines = [];
+    for (const b of data.blocks || []) for (const p of b.paragraphs || []) for (const l of p.lines || []) {
+      lines.push({
+        bbox: l.bbox,
+        baseline: l.baseline,
+        words: (l.words || []).map(w => ({ text: w.text, bbox: w.bbox })),
+      });
+    }
+    return JSON.stringify({
+      image: color.toDataURL('image/jpeg', 0.85),
+      width: W, height: H, lines,
+    });
+  };
+})();

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
@@ -30,12 +31,14 @@ class _HomeScreenState extends State<HomeScreen> {
     if (picked == null || !mounted) return;
     setState(() => _busy = true);
     try {
-      final prepared = await prepareImage(await picked.readAsBytes());
-      final ocr = await runOcr(prepared.jpeg, prepared.width, prepared.height);
-      final parsed = parseTicket(ocr);
+      final bytes = await picked.readAsBytes();
+      // En web el navegador decodifica y recorta la foto (ocr.js); en el móvil la preparamos aquí.
+      final prepared = kIsWeb ? PreparedImage(bytes, 0, 0) : await prepareImage(bytes);
+      final out = await runOcr(prepared.jpeg, prepared.width, prepared.height);
+      final parsed = parseTicket(out.ocr);
       if (!mounted) return;
       await Navigator.of(context).push(MaterialPageRoute(
-        builder: (_) => ReviewScreen(image: prepared, ocr: ocr, parsed: parsed),
+        builder: (_) => ReviewScreen(image: out.image ?? prepared, ocr: out.ocr, parsed: parsed),
       ));
     } catch (e) {
       if (mounted) {

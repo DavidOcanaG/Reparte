@@ -6,6 +6,7 @@ import 'dart:ui' show Rect;
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
 
 import '../core/parser/ocr_types.dart';
+import 'ocr_outcome.dart';
 
 const bool ocrAvailable = true;
 
@@ -21,7 +22,7 @@ List<Pt> _corners(List<math.Point<int>> cps, Rect box) {
   ];
 }
 
-Future<OcrResult> runOcr(Uint8List jpeg, int width, int height) async {
+Future<OcrOutcome> runOcr(Uint8List jpeg, int width, int height) async {
   final dir = await Directory.systemTemp.createTemp('reparte');
   final file = File('${dir.path}/ticket.jpg');
   await file.writeAsBytes(jpeg, flush: true);
@@ -39,7 +40,7 @@ Future<OcrResult> runOcr(Uint8List jpeg, int width, int height) async {
         lines.add(OcrLineIn(words, _corners(line.cornerPoints, line.boundingBox)));
       }
     }
-    return OcrResult(width.toDouble(), height.toDouble(), lines);
+    return OcrOutcome(OcrResult(width.toDouble(), height.toDouble(), lines));
   } finally {
     await recognizer.close();
     try {

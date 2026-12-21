@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../core/split.dart';
 import '../models/ticket.dart';
@@ -63,6 +64,7 @@ class _SplitScreenState extends State<SplitScreen> {
 
   Future<void> _tap(TicketLine l) async {
     if (c.meId == null) return _needMe();
+    HapticFeedback.selectionClick();
     await c.tapLine(l);
   }
 
@@ -156,7 +158,7 @@ class _SplitScreenState extends State<SplitScreen> {
               child: Text(
                 me == null
                     ? 'Elige quién eres y toca lo que has tomado.'
-                    : 'Toca lo que has tomado. Si hay varias unidades, toca una vez por cada una. Mantén pulsado para quitarlo.',
+                    : 'Toca tus líneas (una vez por unidad). Mantén pulsado para quitar.',
                 style: Theme.of(context).textTheme.bodySmall,
               ),
             ),
@@ -178,16 +180,20 @@ class _SplitScreenState extends State<SplitScreen> {
                       image: c.image!,
                       width: t.imageWidth,
                       height: t.imageHeight,
+                      // Nada encima del ticket: solo se tiñen suavemente tus líneas.
                       regions: [
                         for (final l in t.lines)
-                          if (l.poly.isNotEmpty)
+                          if (l.poly.isNotEmpty && c.meId != null && t.unitsOf(l.id, c.meId!) > 0)
                             OverlayRegion(
                               id: l.id,
                               poly: l.poly,
-                              fill: _colors(l, s).$1,
-                              stroke: _colors(l, s).$2,
-                              badges: _badges(l),
+                              fill: s.primary.withValues(alpha: 0.10 + 0.08 * t.unitsOf(l.id, c.meId!).clamp(1, 3)),
+                              stroke: Colors.transparent,
                             ),
+                      ],
+                      hitRegions: [
+                        for (final l in t.lines)
+                          if (l.poly.isNotEmpty) OverlayRegion(id: l.id, poly: l.poly, fill: Colors.transparent, stroke: Colors.transparent),
                       ],
                       onTapRegion: (id) {
                         final l = t.lines.where((x) => x.id == id).firstOrNull;

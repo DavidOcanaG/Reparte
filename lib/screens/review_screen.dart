@@ -95,13 +95,13 @@ class _ReviewScreenState extends State<ReviewScreen> {
     }
     return [
       for (final l in _lines)
-        OverlayRegion(
-          id: l.id,
-          poly: l.poly,
-          fill: (l.id == _selected ? s.primary : s.secondary).withValues(alpha: l.id == _selected ? 0.3 : 0.12),
-          stroke: s.secondary.withValues(alpha: 0.7),
-          badges: ['${l.qty}× ${formatCents(l.amountCents)}'],
-        ),
+        if (l.id == _selected)
+          OverlayRegion(
+            id: l.id,
+            poly: l.poly,
+            fill: s.primary.withValues(alpha: 0.18),
+            stroke: Colors.transparent,
+          ),
     ];
   }
 
@@ -217,6 +217,10 @@ class _ReviewScreenState extends State<ReviewScreen> {
             width: widget.image.width,
             height: widget.image.height,
             regions: _regions(s),
+            hitRegions: [
+              for (final l in _lines)
+                OverlayRegion(id: l.id, poly: l.poly, fill: Colors.transparent, stroke: Colors.transparent),
+            ],
             onTapPoint: _onTapPoint,
             onTapRegion: (id) {
               if (_hintStep != _HintStep.none) return;

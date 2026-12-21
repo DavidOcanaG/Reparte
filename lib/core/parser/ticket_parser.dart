@@ -53,12 +53,30 @@ final _intRe = RegExp(r'^\d{1,3}$');
 final _letterRe = RegExp(r'[A-Za-zÀ-ÿ]');
 final _sepRe = RegExp(r'^[-=_.·*~—–]{5,}$');
 
-String _stripCurrency(String s) =>
-    s.replaceAll('€', '').replaceAll(RegExp(r'EUR$', caseSensitive: false), '').trim();
+String _stripCurrency(String s) => s
+    .replaceAll('€', '')
+    .replaceAll(RegExp(r'EUR$', caseSensitive: false), '')
+    .trim()
+    .replaceAll(RegExp(r'''^[.,'"`*]+|[.,:;'"`*]+$'''), '');
+
+const _ocrDigit = {
+  'O': '0', 'o': '0', 'D': '0', 'l': '1', 'I': '1', '|': '1', ']': '1', 'i': '1',
+  'S': '5', 's': '5', r'$': '5', 'B': '8', 'Z': '2',
+};
+
+/// Corrige confusiones típicas del OCR en números ("1,5O" → "1,50", "3/00" → "3,00").
+String _fixNumeric(String s) {
+  var t = s.replaceAllMapped(RegExp(r'^(\d{1,4})/(\d{2})$'), (m) => '${m[1]},${m[2]}');
+  if (_priceRe.hasMatch(t)) return t;
+  final digits = RegExp(r'\d').allMatches(t).length;
+  if (digits < 2) return t;
+  final mapped = t.split('').map((c) => _ocrDigit[c] ?? c).join();
+  return _priceRe.hasMatch(mapped) ? mapped : t;
+}
 
 /// Devuelve céntimos si el texto es un precio ("7,50", "€21.00", "1.234,50 €").
 int? parsePriceCents(String raw) {
-  final s = _stripCurrency(raw);
+  final s = _fixNumeric(_stripCurrency(raw));
   if (!_priceRe.hasMatch(s)) return null;
   final neg = s.startsWith('-');
   final digits = s.replaceAll('-', '');
@@ -87,6 +105,33 @@ String _norm(String s) {
   return b.toString();
 }
 
+int _lev(String a, String b) {
+  final d = List.generate(a.length + 1, (i) => List.filled(b.length + 1, 0));
+  for (var i = 0; i <= a.length; i++) {
+    d[i][0] = i;
+  }
+  for (var j = 0; j <= b.length; j++) {
+    d[0][j] = j;
+  }
+  for (var i = 1; i <= a.length; i++) {
+    for (var j = 1; j <= b.length; j++) {
+      d[i][j] = [
+        d[i - 1][j] + 1,
+        d[i][j - 1] + 1,
+        d[i - 1][j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1),
+      ].reduce(math.min);
+    }
+  }
+  return d[a.length][b.length];
+}
+
+/// "TOTAL", "TOTALE" y lecturas con un error ("TOTA]", "T0TAL", "TOTAI").
+bool _isTotalWord(String w) {
+  if (w.length < 4 || w.length > 7) return false;
+  final x = w.replaceAll('0', 'O').replaceAll('1', 'L');
+  return x.startsWith('TOTAL') || _lev(x, 'TOTAL') <= 1 || _lev(x, 'TOTALE') <= 1;
+}
+
 Set<String> _wordsOf(String s) => _norm(s)
     .split(RegExp(r'[^A-Z0-9%]+'))
     .where((w) => w.isNotEmpty)
@@ -113,6 +158,27 @@ class _W {
   _W(this.w, this.x, this.y, this.minX, this.maxX, this.minY, this.maxY, this.h);
 }
 
+/// Une números partidos por el OCR: "7," + "50" → "7,50"; "7" + ",50" → "7,50".
+List<_W> _mergeSplitNumbers(List<_W> ws) {
+  final out = <_W>[];
+  for (final w in ws) {
+    if (out.isNotEmpty) {
+      final a = out.last.w.text.trim(), b = w.w.text.trim();
+      final joinable = (RegExp(r'^\d{1,4}[.,]$').hasMatch(a) && RegExp(r'^\d{2}€?$').hasMatch(b)) ||
+          (RegExp(r'^\d{1,4}$').hasMatch(a) && RegExp(r'^[.,]\d{2}€?$').hasMatch(b));
+      if (joinable && (w.minX - out.last.maxX) < w.h * 1.2) {
+        final p = out.removeLast();
+        final merged = OcrWord('$a$b', [p.w.corners[0], w.w.corners[1], w.w.corners[2], p.w.corners[3]]);
+        out.add(_W(merged, (p.x + w.x) / 2, (p.y + w.y) / 2, p.minX, w.maxX,
+            math.min(p.minY, w.minY), math.max(p.maxY, w.maxY), math.max(p.h, w.h)));
+        continue;
+      }
+    }
+    out.add(w);
+  }
+  return out;
+}
+
 class _Row {
   final List<_W> words = [];
   double sumY = 0;
@@ -122,7 +188,7 @@ class _Row {
     sumY += w.y;
   }
 
-  late final List<_W> sorted = [...words]..sort((a, b) => a.x.compareTo(b.x));
+  late final List<_W> sorted = _mergeSplitNumbers([...words]..sort((a, b) => a.x.compareTo(b.x)));
   late final String text = sorted.map((w) => w.w.text).join(' ');
   late final Set<String> kw = _wordsOf(text);
   double get minY => words.map((w) => w.minY).reduce(math.min);
@@ -135,15 +201,28 @@ class _Row {
 
   bool get hasLetters => sorted.any((w) => _isText(w.w.text));
   bool get isSeparator => _sepRe.hasMatch(text.replaceAll(' ', ''));
-  bool get hasStop => kw.any(_stopKw.contains) ||
-      kw.any((k) => k.startsWith('TOTAL'));
+  bool get hasStop => kw.any(_stopKw.contains) || kw.any(_isTotalWord);
   bool get isHeader => !hasStop && prices.isEmpty &&
       kw.where(_headerKw.contains).isNotEmpty;
 
+  /// Cantidad al principio de la fila. Ignora 1-2 restos de ruido del OCR delante ("sI 4 Carbonara").
   int? get leadingInt {
-    if (sorted.isEmpty) return null;
-    final t = sorted.first.w.text.trim();
-    return _intRe.hasMatch(t) ? int.parse(t) : null;
+    if (sorted.length < 2) return null;
+    for (var i = 0; i < math.min(3, sorted.length - 1); i++) {
+      final t = sorted[i].w.text.trim().replaceAll(RegExp(r'^[¡!¿?\[\]|\'"`.,:;(]+'), '');
+      if (_intRe.hasMatch(t)) return int.parse(t);
+      if (const {'l', 'I', '|', ']', 'i', '!', '['}.contains(t) && i == 0) return 1; // "1" mal leído
+      if (t.length > 2 || parsePriceCents(t) != null) return null;
+    }
+    return null;
+  }
+
+  /// Importe sin separador decimal ("1600" por "16,00"): solo si cuadra con cantidad × precio.
+  int? get bareAmount {
+    if (sorted.length < 2) return null;
+    final t = _stripCurrency(sorted.last.w.text);
+    if (!RegExp(r'^\d{3,5}$').hasMatch(t)) return null;
+    return int.parse(t);
   }
 
   bool get isPriceOnly => prices.isNotEmpty && !hasLetters;
@@ -257,6 +336,7 @@ ParsedTicket parseTicket(OcrResult r, {ColumnHint? hint}) {
   final extents = <ParsedItem, List<double>>{}; // minY, maxY (marco enderezado)
   double bandMinX = double.infinity, bandMaxX = -double.infinity;
   ParsedItem? pending; // fila con nombre cuyo precio viene en la fila siguiente
+  int? totalFromSum;
 
   for (var i = start; i < end; i++) {
     final row = rows[i];
@@ -303,6 +383,13 @@ ParsedTicket parseTicket(OcrResult r, {ColumnHint? hint}) {
     final (qty, amount) = (hq != null && ha != null)
         ? _qtyAmountFromHint(row, hq, ha)
         : _qtyAmount(row);
+
+    // Una fila cuyo importe es la suma de todo lo anterior es el TOTAL (aunque se lea mal).
+    final running = items.fold(0, (a, b) => a + b.amountCents);
+    if (items.length >= 2 && row.leadingInt == null && amount == running) {
+      totalFromSum = amount;
+      break;
+    }
     final it = ParsedItem(qty: qty, amountCents: amount, text: _textOf(row), poly: const []);
     items.add(it);
     extents[it] = [row.minY, row.maxY];
@@ -330,7 +417,7 @@ ParsedTicket parseTicket(OcrResult r, {ColumnHint? hint}) {
     it.poly = corners.toList();
   }
 
-  return ParsedTicket(items, total, angle * 180 / math.pi);
+  return ParsedTicket(items, total ?? totalFromSum, angle * 180 / math.pi);
 }
 
 void _growBand(_Row row, void Function(double, double) f) =>
@@ -349,15 +436,35 @@ String _textOf(_Row row) {
 
 (int, int) _qtyAmount(_Row row) {
   final prices = row.prices.map((p) => p.$2).toList();
-  final amount = prices.last;
-  final others = prices.sublist(0, prices.length - 1);
+  var amount = prices.last;
+  var others = prices.sublist(0, prices.length - 1);
   final lead = row.leadingInt;
+  // "8 COPAS 7,00 5600": el importe perdió la coma.
+  final bare = row.bareAmount;
+  if (bare != null && parsePriceCents(row.sorted.last.w.text) == null) {
+    final unit = prices.last;
+    if (bare == unit * (lead ?? 1) || (lead == null && bare % unit == 0 && bare > unit)) {
+      amount = bare;
+      others = prices;
+    }
+  }
   int qty;
   if (lead != null && lead > 0) {
     qty = lead;
+    // Si hay precio unitario y no cuadra, la cantidad se leyó mal ("7" por "1").
+    if (others.isNotEmpty) {
+      final unit = others.last;
+      if (unit > 0 && unit * qty != amount && amount % unit == 0) qty = amount ~/ unit;
+    }
   } else if (others.length >= 2) {
     // [cantidad, precio unitario, importe] (p. ej. "2,00 2,20 4,40")
     qty = others.first % 100 == 0 ? others.first ~/ 100 : 1;
+    final expected = qty * others.last;
+    // "94,40" por "4,40": un dígito de más delante.
+    if (expected != amount && amount > expected && expected > 0 &&
+        amount.toString().endsWith(expected.toString())) {
+      amount = expected;
+    }
   } else if (others.length == 1) {
     final o = others.first;
     if (o == amount || o <= 0) {
@@ -408,7 +515,7 @@ int? _findTotal(List<_Row> rows, int from) {
   for (var i = from; i < rows.length; i++) {
     final row = rows[i];
     final kw = row.kw;
-    final isTotal = kw.any((k) => k == 'TOTAL' || k == 'TOTALE' || k.startsWith('TOTAL')) &&
+    final isTotal = kw.any(_isTotalWord) &&
         !kw.contains('SUBTOTAL') &&
         !kw.contains('IVA') &&
         !kw.contains('BASE') &&

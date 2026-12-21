@@ -3,6 +3,8 @@ import 'dart:js_interop';
 import 'dart:typed_data';
 
 import '../core/parser/ocr_types.dart';
+import 'image_prep.dart';
+import 'ocr_outcome.dart';
 
 @JS('reparteOcr')
 external JSPromise<JSString> _reparteOcr(JSString dataUrl);
@@ -15,11 +17,11 @@ List<Pt> _box(Map b) {
   return [Pt(x0, y0), Pt(x1, y0), Pt(x1, y1), Pt(x0, y1)];
 }
 
-Future<OcrResult> runOcr(Uint8List jpeg, int width, int height) async {
+Future<OcrOutcome> runOcr(Uint8List jpeg, int width, int height) async {
   final url = 'data:image/jpeg;base64,${base64Encode(jpeg)}';
-  final raw = (await _reparteOcr(url.toJS).toDart).toDart;
+  final res = jsonDecode((await _reparteOcr(url.toJS).toDart).toDart) as Map;
   final lines = <OcrLineIn>[];
-  for (final l in jsonDecode(raw) as List) {
+  for (final l in res['lines'] as List) {
     final m = l as Map;
     final words = <OcrWord>[
       for (final w in (m['words'] as List? ?? const []))
@@ -28,7 +30,6 @@ Future<OcrResult> runOcr(Uint8List jpeg, int width, int height) async {
     ];
     if (words.isEmpty) continue;
     var corners = _box(m['bbox'] as Map);
-    // La línea base de Tesseract conserva la inclinación de la fila.
     final bl = m['baseline'];
     if (bl is Map && bl['x0'] != null) {
       final bx0 = (bl['x0'] as num).toDouble(), by0 = (bl['y0'] as num).toDouble();
@@ -37,5 +38,12 @@ Future<OcrResult> runOcr(Uint8List jpeg, int width, int height) async {
     }
     lines.add(OcrLineIn(words, corners));
   }
-  return OcrResult(width.toDouble(), height.toDouble(), lines);
+  // Foto ya recortada y enderezada: es la que se muestra.
+  final dataUrl = res['image'] as String;
+  final bytes = base64Decode(dataUrl.substring(dataUrl.indexOf(',') + 1));
+  final w = (res['width'] as num).toInt(), h = (res['height'] as num).toInt();
+  return OcrOutcome(
+    OcrResult(w.toDouble(), h.toDouble(), lines),
+    PreparedImage(bytes, w, h),
+  );
 }

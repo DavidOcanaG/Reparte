@@ -26,6 +26,9 @@ class TicketImageView extends StatelessWidget {
   final int width;
   final int height;
   final List<OverlayRegion> regions;
+
+  /// Zonas tocables (si no se indican, las mismas que se pintan).
+  final List<OverlayRegion>? hitRegions;
   final void Function(String id)? onTapRegion;
   final void Function(String id)? onLongPressRegion;
   final void Function(Pt normalized)? onTapPoint;
@@ -36,13 +39,14 @@ class TicketImageView extends StatelessWidget {
     required this.width,
     required this.height,
     required this.regions,
+    this.hitRegions,
     this.onTapRegion,
     this.onLongPressRegion,
     this.onTapPoint,
   });
 
   String? _hit(Pt p) {
-    for (final r in regions.reversed) {
+    for (final r in (hitRegions ?? regions).reversed) {
       if (_inside(p, r.poly)) return r.id;
     }
     return null;
