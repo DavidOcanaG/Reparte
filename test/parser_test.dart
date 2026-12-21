@@ -41,6 +41,18 @@ void main() {
     expect(t.items[6].text, contains('COCA-COLA'));
   });
 
+  test('corrige céntimos mal leídos si así cuadra con el total', () {
+    // "6,03" por "6,00" y "4,59" por "4,50" (cantidad×precio no ayuda: solo hay importe).
+    final rows = [...delEstal2];
+    rows[rows.indexWhere((r) => r.contains('NESTEA'))] = '   3 NESTEA                      3,10     9,38';
+    final t = parseTicket(buildOcr(rows));
+    expect(t.sumCents, 8040);
+    final t2 = parseTicket(buildOcr([
+      for (final r in barzac) r.contains('Tagliolini al cinghiale ') && !r.contains('glutine') ? r.replaceFirst('18.00', '18.03') : r,
+    ]));
+    expect(t2.sumCents, 23800);
+  });
+
   test('columnas indicadas a mano', () {
     final ocr = buildOcr(barAlbaran);
     final words = ocr.words.toList();

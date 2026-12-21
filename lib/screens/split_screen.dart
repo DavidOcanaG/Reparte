@@ -6,6 +6,7 @@ import '../models/ticket.dart';
 import '../services/firebase_boot.dart';
 import '../services/ids.dart';
 import '../services/ticket_controller.dart';
+import '../widgets/person_colors.dart';
 import '../widgets/share_session_sheet.dart';
 import '../widgets/summary_sheet.dart';
 import '../widgets/ticket_image_view.dart';
@@ -21,6 +22,7 @@ class SplitScreen extends StatefulWidget {
 class _SplitScreenState extends State<SplitScreen> {
   TicketController get c => widget.controller;
   bool _listMode = false;
+  bool _showAll = false;
 
   @override
   void initState() {
@@ -66,6 +68,56 @@ class _SplitScreenState extends State<SplitScreen> {
     if (c.meId == null) return _needMe();
     HapticFeedback.selectionClick();
     await c.tapLine(l);
+  }
+
+  OverlayRegion? _region(TicketLine l) {
+    if (l.poly.isEmpty) return null;
+    final t = c.ticket;
+    if (_showAll) {
+      final claims = (t.claims[l.id] ?? const <String, int>{}).entries.where((e) => e.value > 0).toList();
+      if (claims.isEmpty) return null;
+      return OverlayRegion(
+        id: l.id,
+        poly: l.poly,
+        fill: Colors.transparent,
+        stroke: Colors.transparent,
+        segments: [for (final e in claims) (personColor(t, e.key), e.value)],
+        leftLabels: [
+          for (final e in claims) (personColor(t, e.key), l.qty > 1 ? '${e.value}' : ''),
+        ],
+      );
+    }
+    final me = c.meId;
+    if (me == null) return null;
+    final units = t.unitsOf(l.id, me);
+    if (units == 0) return null;
+    final color = personColor(t, me);
+    return OverlayRegion(
+      id: l.id,
+      poly: l.poly,
+      fill: color.withValues(alpha: 0.28),
+      stroke: Colors.transparent,
+      leftLabels: l.qty > 1 ? [(color, '$units')] : const [],
+    );
+  }
+
+  Future<void> _reset() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Reiniciar'),
+        content: const Text('Se borrará todo lo que se ha marcado, de todas las personas.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
+          FilledButton(
+            style: FilledButton.styleFrom(minimumSize: const Size(80, 40)),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Reiniciar'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) await c.clearAll();
   }
 
   Future<void> _addMe() async {
@@ -114,6 +166,13 @@ class _SplitScreenState extends State<SplitScreen> {
             title: Text(c.isShared ? 'Sesión ${c.sessionCode}' : 'Repartir'),
             actions: [
               IconButton(
+                tooltip: _showAll ? 'Ver solo lo mío' : 'Ver lo de todos',
+                isSelected: _showAll,
+                onPressed: () => setState(() => _showAll = !_showAll),
+                icon: const Icon(Icons.groups_outlined),
+                selectedIcon: const Icon(Icons.groups),
+              ),
+              IconButton(
                 tooltip: _listMode ? 'Ver ticket' : 'Ver lista',
                 onPressed: c.image == null ? null : () => setState(() => _listMode = !_listMode),
                 icon: Icon(_listMode ? Icons.receipt_long_outlined : Icons.view_list_outlined),
@@ -124,6 +183,14 @@ class _SplitScreenState extends State<SplitScreen> {
                   icon: Icon(c.isShared ? Icons.qr_code_2 : Icons.ios_share),
                   onPressed: () => showShareSessionSheet(context, c),
                 ),
+              PopupMenuButton<String>(
+                onSelected: (v) {
+                  if (v == 'reset') _reset();
+                },
+                itemBuilder: (_) => const [
+                  PopupMenuItem(value: 'reset', child: Text('Reiniciar selecciones')),
+                ],
+              ),
             ],
           ),
           body: Column(children: [
@@ -139,6 +206,7 @@ class _SplitScreenState extends State<SplitScreen> {
                     Padding(
                       padding: const EdgeInsets.only(right: 6),
                       child: ChoiceChip(
+                        avatar: CircleAvatar(backgroundColor: personColor(t, p.id), radius: 7),
                         label: Text(p.name),
                         selected: p.id == c.meId,
                         onSelected: (_) => c.setMe(p.id),
@@ -172,7 +240,16 @@ class _SplitScreenState extends State<SplitScreen> {
                           onLongPress: () => c.clearLine(l),
                           leading: CircleAvatar(radius: 14, child: Text('${l.qty}', style: const TextStyle(fontSize: 12))),
                           title: Text(l.text.isEmpty ? 'Línea' : l.text),
-                          subtitle: _badges(l).isEmpty ? null : Text(_badges(l).join('  ')),
+                          subtitle: _badges(l).isEmpty
+                              ? null
+                              : Wrap(spacing: 6, children: [
+                                  for (final e in (t.claims[l.id] ?? const <String, int>{}).entries)
+                                    if (e.value > 0 && t.personById(e.key) != null)
+                                      Text(
+                                        e.value > 1 ? '${t.personById(e.key)!.name} ×${e.value}' : t.personById(e.key)!.name,
+                                        style: TextStyle(color: personColor(t, e.key), fontWeight: FontWeight.w600),
+                                      ),
+                                ]),
                           trailing: Text(formatCents(l.amountCents)),
                         ),
                     ])
@@ -180,16 +257,10 @@ class _SplitScreenState extends State<SplitScreen> {
                       image: c.image!,
                       width: t.imageWidth,
                       height: t.imageHeight,
-                      // Nada encima del ticket: solo se tiñen suavemente tus líneas.
+                      // Nada encima del ticket salvo tus líneas (o las de todos en la vista general).
                       regions: [
                         for (final l in t.lines)
-                          if (l.poly.isNotEmpty && c.meId != null && t.unitsOf(l.id, c.meId!) > 0)
-                            OverlayRegion(
-                              id: l.id,
-                              poly: l.poly,
-                              fill: s.primary.withValues(alpha: 0.10 + 0.08 * t.unitsOf(l.id, c.meId!).clamp(1, 3)),
-                              stroke: Colors.transparent,
-                            ),
+                          if (_region(l) case final r?) r,
                       ],
                       hitRegions: [
                         for (final l in t.lines)

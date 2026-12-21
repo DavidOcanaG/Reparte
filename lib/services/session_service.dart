@@ -66,6 +66,8 @@ class SessionService {
           if (t.unitsOf(l.id, personId) > 0) 'claims.${l.id}.$personId': FieldValue.delete(),
       });
 
+  static Future<void> clearAll(String code) => _doc(code).update({'claims': <String, dynamic>{}});
+
   static Future<void> addPerson(String code, Participant p) =>
       _doc(code).update({'people': FieldValue.arrayUnion([p.toJson()])});
 

@@ -458,19 +458,7 @@ ParsedTicket parseTicket(OcrResult r, {ColumnHint? hint}) {
   }
 
   final finalTotal = total ?? totalFromSum;
-  // Si no cuadra, probar a corregir UNA línea con cantidad × precio unitario.
-  if (finalTotal != null) {
-    final sum = items.fold(0, (a, b) => a + b.amountCents);
-    if (sum != finalTotal) {
-      for (final it in items) {
-        final alt = it.altAmountCents;
-        if (alt != null && sum - it.amountCents + alt == finalTotal) {
-          it.amountCents = alt;
-          break;
-        }
-      }
-    }
-  }
+  if (finalTotal != null) reconcile(items, finalTotal);
   return ParsedTicket(items, finalTotal, angle * 180 / math.pi);
 }
 
@@ -582,4 +570,90 @@ int? _findTotal(List<_Row> rows, int from) {
     }
   }
   return null;
+}
+
+
+// ---------------------------------------------------------------- corrección
+
+/// Dígitos que el OCR confunde entre sí.
+const _confusable = {
+  '0': ['8', '6', '9', '3'],
+  '3': ['0', '8', '5'],
+  '5': ['6', '9', '3'],
+  '6': ['0', '5', '8'],
+  '8': ['0', '3', '6'],
+  '9': ['0', '5', '6'],
+  '1': ['7'],
+  '7': ['1'],
+};
+
+/// Variantes de un importe cambiando un solo dígito por uno con el que se confunde.
+List<int> _digitVariants(int cents) {
+  final s = cents.toString();
+  final out = <int>{};
+  for (var i = 0; i < s.length; i++) {
+    for (final d in _confusable[s[i]] ?? const <String>[]) {
+      final v = int.parse(s.substring(0, i) + d + s.substring(i + 1));
+      if (v > 0) out.add(v);
+    }
+  }
+  return out.toList();
+}
+
+/// Si la suma no cuadra con el total, prueba a corregir una o dos líneas con
+/// cantidad × precio unitario o con dígitos que el OCR suele confundir.
+/// Solo aplica el cambio si hay UNA única forma de que cuadre.
+void reconcile(List<ParsedItem> items, int total) {
+  final sum = items.fold(0, (a, b) => a + b.amountCents);
+  if (sum == total || items.isEmpty) return;
+  final diff = total - sum;
+
+  final alts = <int, List<int>>{};
+  for (var i = 0; i < items.length; i++) {
+    final it = items[i];
+    alts[i] = {
+      if (it.altAmountCents != null) it.altAmountCents!,
+      ..._digitVariants(it.amountCents),
+    }.toList();
+  }
+
+  // Una línea.
+  final single = <(int, int)>[];
+  for (var i = 0; i < items.length; i++) {
+    for (final v in alts[i]!) {
+      if (v - items[i].amountCents == diff) single.add((i, v));
+    }
+  }
+  // Preferimos cantidad × precio (más fiable) si es la única de ese tipo.
+  final byAlt = single.where((c) => items[c.$1].altAmountCents == c.$2).toList();
+  if (byAlt.length == 1) {
+    items[byAlt.first.$1].amountCents = byAlt.first.$2;
+    return;
+  }
+  if (single.length == 1) {
+    items[single.first.$1].amountCents = single.first.$2;
+    return;
+  }
+  if (single.isNotEmpty) return; // ambiguo: que lo revise el usuario
+
+  // Dos líneas.
+  (int, int, int, int)? found;
+  var count = 0;
+  for (var i = 0; i < items.length && count < 2; i++) {
+    for (final vi in alts[i]!) {
+      final di = vi - items[i].amountCents;
+      for (var j = i + 1; j < items.length && count < 2; j++) {
+        for (final vj in alts[j]!) {
+          if (di + vj - items[j].amountCents == diff) {
+            found = (i, vi, j, vj);
+            count++;
+          }
+        }
+      }
+    }
+  }
+  if (count == 1 && found != null) {
+    items[found.$1].amountCents = found.$2;
+    items[found.$3].amountCents = found.$4;
+  }
 }

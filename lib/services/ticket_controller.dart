@@ -62,6 +62,13 @@ class TicketController extends ChangeNotifier {
     }
   }
 
+  /// Borra todo lo marcado (de todas las personas).
+  Future<void> clearAll() async {
+    ticket.claims = {};
+    notifyListeners();
+    if (sessionCode != null) await SessionService.clearAll(sessionCode!);
+  }
+
   Future<void> addPerson(Participant p) async {
     ticket.people.add(p);
     notifyListeners();

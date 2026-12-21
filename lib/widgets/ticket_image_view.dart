@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -11,12 +12,21 @@ class OverlayRegion {
   final Color fill;
   final Color stroke;
   final List<String> badges; // p. ej. ["AN×2", "BE"]
+
+  /// Franjas de color a lo ancho de la fila (vista de todos): (color, peso).
+  final List<(Color, int)> segments;
+
+  /// Marcas a la izquierda de la fila: (color, texto). Texto vacío = solo punto.
+  final List<(Color, String)> leftLabels;
+
   const OverlayRegion({
     required this.id,
     required this.poly,
     required this.fill,
     required this.stroke,
     this.badges = const [],
+    this.segments = const [],
+    this.leftLabels = const [],
   });
 }
 
@@ -114,14 +124,58 @@ class _OverlayPainter extends CustomPainter {
         path.lineTo(p.x * size.width, p.y * size.height);
       }
       path.close();
-      canvas.drawPath(path, Paint()..color = r.fill);
-      canvas.drawPath(
-        path,
-        Paint()
-          ..color = r.stroke
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.5,
-      );
+      if (r.segments.isEmpty) {
+        canvas.drawPath(path, Paint()..color = r.fill);
+      } else {
+        // Franjas proporcionales a lo que ha marcado cada persona.
+        Offset lerp(Pt a, Pt b, double t) =>
+            Offset((a.x + (b.x - a.x) * t) * size.width, (a.y + (b.y - a.y) * t) * size.height);
+        final total = r.segments.fold(0, (a, b) => a + b.$2);
+        var t0 = 0.0;
+        for (final (color, weight) in r.segments) {
+          final t1 = t0 + weight / total;
+          final seg = Path()
+            ..moveTo(lerp(r.poly[0], r.poly[1], t0).dx, lerp(r.poly[0], r.poly[1], t0).dy)
+            ..lineTo(lerp(r.poly[0], r.poly[1], t1).dx, lerp(r.poly[0], r.poly[1], t1).dy)
+            ..lineTo(lerp(r.poly[3], r.poly[2], t1).dx, lerp(r.poly[3], r.poly[2], t1).dy)
+            ..lineTo(lerp(r.poly[3], r.poly[2], t0).dx, lerp(r.poly[3], r.poly[2], t0).dy)
+            ..close();
+          canvas.drawPath(seg, Paint()..color = color.withValues(alpha: 0.28));
+          t0 = t1;
+        }
+      }
+      if (r.stroke.a > 0) {
+        canvas.drawPath(
+          path,
+          Paint()
+            ..color = r.stroke
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.5,
+        );
+      }
+
+      if (r.leftLabels.isNotEmpty) {
+        // Contador a la izquierda de la fila.
+        final tl = r.poly[0], bl = r.poly[3];
+        final h = (bl.y - tl.y).abs() * size.height;
+        final rad = (h * 0.42).clamp(6.0, 11.0);
+        final cy = (tl.y + bl.y) / 2 * size.height;
+        var cx = math.max(rad + 1, tl.x * size.width - rad - 2);
+        for (final (color, label) in r.leftLabels) {
+          canvas.drawCircle(Offset(cx, cy), label.isEmpty ? rad * 0.55 : rad, Paint()..color = color);
+          if (label.isNotEmpty) {
+            final tp = TextPainter(
+              text: TextSpan(
+                text: label,
+                style: TextStyle(color: Colors.white, fontSize: rad * 1.2, fontWeight: FontWeight.w700),
+              ),
+              textDirection: TextDirection.ltr,
+            )..layout();
+            tp.paint(canvas, Offset(cx - tp.width / 2, cy - tp.height / 2));
+          }
+          cx += rad * 2 + 2;
+        }
+      }
 
       if (r.badges.isEmpty) continue;
       // Etiquetas a la derecha de la fila.
