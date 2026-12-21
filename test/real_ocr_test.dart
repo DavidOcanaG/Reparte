@@ -37,13 +37,14 @@ void main() {
     'del_estal_2': 8040,
   };
 
-  for (final e in expected.entries) {
+  for (final e in {...expected, for (final x in expected.entries) 'web_${x.key}': x.value}.entries) {
     test('OCR real: ${e.key}', () {
       final t = parseTicket(load(e.key));
       // ignore: avoid_print
       print('${e.key}: total=${t.totalCents} suma=${t.sumCents} cuadra=${t.sumMatches}\n  ${t.items.join('\n  ')}');
       // El total nunca debe colarse como artículo.
       expect(t.items.any((i) => i.amountCents == e.value), false, reason: 'el total aparece como plato');
+      expect(t.items.every((i) => i.qty <= 20), true, reason: 'cantidades absurdas');
     });
   }
 

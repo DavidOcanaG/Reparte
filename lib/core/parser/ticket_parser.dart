@@ -521,6 +521,8 @@ String _textOf(_Row row) {
   } else {
     qty = 1;
   }
+  // "41 Tagliolini ... 18,00": una cantidad que daría menos de 0,60 € la unidad es un error de lectura.
+  if (qty > 1 && others.isEmpty && amount / qty < 60) qty = 1;
   return (qty.clamp(1, 999), amount);
 }
 
