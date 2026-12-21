@@ -410,7 +410,8 @@ ParsedTicket parseTicket(OcrResult r, {ColumnHint? hint}) {
         );
         items.add(pending);
         extents[pending] = [row.coreTop, row.coreBottom];
-      } else if (items.isNotEmpty) {
+      } else if (items.isNotEmpty && row.hasRealText &&
+          row.coreTop - extents[items.last]![1] < medH * 1.5) {
         // Nombre partido en dos líneas: lo añadimos al artículo anterior.
         items.last.text = '${items.last.text} ${_textOf(row)}'.trim();
         extents[items.last]![1] = math.max(extents[items.last]![1], row.coreBottom);
@@ -467,13 +468,24 @@ ParsedTicket parseTicket(OcrResult r, {ColumnHint? hint}) {
     bandMaxX = r[(r.length * 0.8).floor().clamp(0, r.length - 1)];
   }
   final pad = medH * 0.18;
+  // Huecos entre líneas seguidas: cada una se queda con su mitad, sin pisarse.
+  final ys = {for (final it in items) it: [extents[it]![0] - pad, extents[it]![1] + pad]};
+  final byTop = [...items]..sort((a, b) => ys[a]![0].compareTo(ys[b]![0]));
+  for (var k = 0; k + 1 < byTop.length; k++) {
+    final a = ys[byTop[k]]!, b = ys[byTop[k + 1]]!;
+    if (a[1] > b[0]) {
+      final mid = (extents[byTop[k]]![1] + extents[byTop[k + 1]]![0]) / 2;
+      a[1] = mid;
+      b[0] = mid;
+    }
+  }
   for (final it in items) {
-    final e = extents[it]!;
+    final e = ys[it]!;
     final corners = [
-      Pt(bandMinX - pad, e[0] - pad),
-      Pt(bandMaxX + pad, e[0] - pad),
-      Pt(bandMaxX + pad, e[1] + pad),
-      Pt(bandMinX - pad, e[1] + pad),
+      Pt(bandMinX - pad, e[0]),
+      Pt(bandMaxX + pad, e[0]),
+      Pt(bandMaxX + pad, e[1]),
+      Pt(bandMinX - pad, e[1]),
     ].map((p) => p.rotate(angle, center)).map((p) => Pt(
           (p.x / r.width).clamp(0.0, 1.0),
           (p.y / r.height).clamp(0.0, 1.0),
