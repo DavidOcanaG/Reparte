@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore: ['**.md', 'scripts/**']   # no recompilar la app por esto
   workflow_dispatch:
     inputs:
       ios:
