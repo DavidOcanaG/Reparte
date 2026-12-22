@@ -11,19 +11,20 @@ SHA=8deb76401e024b9d207b02fb45bc0f2d5f78531ff4f69cee526dc594458068f9
 CACHE=${XDG_CACHE_HOME:-$HOME/.cache}/reparte-dart/$VER
 DART=$(command -v dart || true)
 if [ -z "$DART" ]; then
-  DART=$(find "$CACHE" -path '*/bin/dart' -type f 2>/dev/null | head -1 || true)
+  [ ! -e "$CACHE/completo" ] || DART=$(find "$CACHE" -path '*/bin/dart' -type f | head -1)
   if [ -z "$DART" ]; then
     echo "Bajando Dart $VER (solo la primera vez)…"
-    T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; mkdir -p "$CACHE"
+    T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; rm -rf "$CACHE" "$CACHE.tmp"; mkdir -p "$CACHE.tmp"
     curl -fsSL -o "$T/p.conda" "https://conda.anaconda.org/conda-forge/linux-64/$PKG"
     echo "$SHA  $T/p.conda" | sha256sum -c --quiet
     python3 -c 'import zstandard' 2>/dev/null || pip install -q --break-system-packages zstandard 2>/dev/null
-    python3 - "$T/p.conda" "$CACHE" <<'PY'
+    python3 - "$T/p.conda" "$CACHE.tmp" <<'PY'
 import sys, zipfile, tarfile, zstandard
 z = zipfile.ZipFile(sys.argv[1]); n = next(x for x in z.namelist() if x.startswith('pkg-'))
 with z.open(n) as f, tarfile.open(fileobj=zstandard.ZstdDecompressor().stream_reader(f), mode='r|') as t:
     t.extractall(sys.argv[2], filter='tar')
 PY
+    touch "$CACHE.tmp/completo"; mv "$CACHE.tmp" "$CACHE"   # si se corta a medias, la próxima vez empieza de cero
     DART=$(find "$CACHE" -path '*/bin/dart' -type f | head -1)
   fi
 fi
